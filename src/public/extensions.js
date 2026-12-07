@@ -380,8 +380,7 @@
       localStorage.setItem(PREFIX + '.svc', state.svc);
       state.rows = [];
       state.nextToken = null;
-      renderAccounts();
-      loadMessages();
+      enterService();
     });
 
     qInput.addEventListener('input', function () {
@@ -592,6 +591,35 @@
 
   /* ---------------- 打开 / 关闭 ---------------- */
 
+  // 进入当前渠道：列表没拉过就先拉，拉过就直接读信。
+  // 切渠道必须走这里，否则换到没缓存过的渠道只会显示「还没有邮箱」。
+  function enterService() {
+    var svc = state.svc;
+    renderAccounts();
+    if (state.accounts[svc]) {
+      renderMain();
+      loadMessages();
+      if (svc === 'outlook') loadCredentials();
+      return Promise.resolve();
+    }
+    setStatus('正在读取邮箱列表…');
+    var seq = ++state.seq;
+    return loadAccounts(svc)
+      .then(function (list) {
+        if (seq !== state.seq) return;
+        state.accounts[svc] = list;
+        renderAccounts();
+        loadMessages();
+        if (svc === 'outlook') loadCredentials();
+      })
+      .catch(function (err) {
+        if (seq !== state.seq) return;
+        renderAccounts();
+        listEl.innerHTML = '';
+        setStatus('读取邮箱列表失败：' + (err && err.message ? err.message : err), true);
+      });
+  }
+
   function open() {
     root.querySelector('.mhu-overlay').hidden = false;
     document.documentElement.style.overflow = 'hidden';
@@ -599,21 +627,7 @@
       setStatus('未登录：请先在面板用管理员密钥登录', true);
       return;
     }
-    var svc = state.svc;
-    if (!state.accounts[svc]) {
-      setStatus('正在读取邮箱列表…');
-      loadAccounts(svc).then(function (list) {
-        state.accounts[svc] = list;
-        renderAccounts();
-        loadMessages();
-      }).catch(function (err) {
-        setStatus('读取邮箱列表失败：' + (err && err.message ? err.message : err), true);
-      });
-    } else {
-      renderAccounts();
-      loadMessages();
-    }
-    if (svc === 'outlook') loadCredentials();
+    enterService();
   }
 
   function close() {
