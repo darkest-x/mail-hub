@@ -1,0 +1,43 @@
+name: build-our-image
+
+# 自建镜像：每次 master 更新都构建 ghcr.io/darkest-x/mail-hub:latest
+# Railway 用 image 源部署，绕开 GitHub App 授权。
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: build-our-image
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/darkest-x/mail-hub:latest
+            ghcr.io/darkest-x/mail-hub:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
