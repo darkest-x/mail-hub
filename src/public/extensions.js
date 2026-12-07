@@ -1,33 +1,36 @@
-// extensions.js — mail-hub 面板扩展：统一收件
+// extensions.js — mail-hub 面板扩展：统一收件（边栏版）
 //
 // boot.js 在启动流程末尾动态插入 <script src="/extensions.js">，
 // 缺失时服务端返回空脚本，所以这个文件可以不存在，也不影响上游功能。
-// 本扩展只读：仅调用 /api 的 GET 接口，不写任何服务端数据。
+// 本扩展：前端只读；唯一后端调用是 GET /api/outlook/ext/credentials（管理员态只读）。
 
 (function () {
   'use strict';
   if (window.__MHU_UNIFIED_LOADED__) return;
-  window.__MHU_UNIFIED_LOADED__ = '1.0.0';
+  window.__MHU_UNIFIED_LOADED__ = '2.0.0';
 
   var PREFIX = 'mhu';
-  var CFG = {
-    concurrency: 3,      // 同时请求的账号数，别调太高，Outlook Graph 会限流
-    perAccount: 10,      // 每个账号拉最近多少封
-    refreshMs: 30000,    // 自动刷新间隔
-    maxAccounts: 25      // 默认最多拉多少个账号（可在界面里改）
-  };
+  var PAGE_SIZE = 10;   // 「全部」每页条数
+  var LATEST = 5;       // 「最后 5 封」
+
+  var SERVICES = [
+    { id: 'outlook', label: 'Outlook 账号' },
+    { id: 'icloud', label: 'iCloud 别名' },
+    { id: 'inbox', label: '临时邮箱' }
+  ];
 
   var state = {
-    accounts: [],
-    rows: [],
-    filterAcct: '',
+    svc: localStorage.getItem(PREFIX + '.svc') || 'outlook',
+    view: 'latest',
     q: '',
-    auto: localStorage.getItem(PREFIX + '.auto') === '1',
-    maxAccounts: Number(localStorage.getItem(PREFIX + '.max')) || CFG.maxAccounts,
-    loading: false,
-    expanded: '',
-    lastAt: 0,
-    failed: []
+    accounts: {},          // svc -> [{ id, label, sub, badge }]
+    picked: {},            // svc -> id
+    rows: [],
+    nextToken: null,
+    truncated: false,
+    creds: null,           // email -> password（懒加载）
+    seq: 0,
+    loading: false
   };
 
   /* ---------------- 基础工具 ---------------- */
@@ -40,39 +43,22 @@
     opts = opts || {};
     var token = getToken();
     if (!token) return Promise.reject(new Error('未登录：请先在面板用管理员密钥登录'));
-    var headers = { 'Content-Type': 'application/json' };
-    headers['Authorization'] = 'Bearer ' + token;
+    var headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
     if (opts.headers) Object.keys(opts.headers).forEach(function (k) { headers[k] = opts.headers[k]; });
     return fetch('/api' + path, {
       method: opts.method || 'GET',
       headers: headers,
       body: opts.body,
       cache: 'no-store',
-      signal: AbortSignal.timeout(opts.timeout || 20000)
+      signal: AbortSignal.timeout(opts.timeout || 30000)
     }).then(function (res) {
       if (res.status === 401) throw new Error('401 密钥失效，请重新登录面板');
+      if (res.status === 403) throw new Error('403 需要管理员密钥');
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
         return data;
       });
     });
-  }
-
-  function pool(items, limit, worker) {
-    var i = 0;
-    var runners = [];
-    var n = Math.min(limit, items.length);
-    for (var k = 0; k < n; k++) {
-      runners.push((function () {
-        function next() {
-          if (i >= items.length) return Promise.resolve();
-          var idx = i++;
-          return Promise.resolve(worker(items[idx], idx)).then(next, next);
-        }
-        return next();
-      })());
-    }
-    return Promise.all(runners);
   }
 
   function esc(s) {
@@ -101,6 +87,36 @@
     return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }
 
+  function copyText(text, btn) {
+    if (!text) return;
+    var done = function () {
+      if (!btn) return;
+      var old = btn.getAttribute('data-label') || btn.textContent;
+      btn.setAttribute('data-label', old);
+      btn.textContent = '已复制';
+      btn.classList.add('mhu-ok');
+      setTimeout(function () {
+        btn.textContent = old;
+        btn.classList.remove('mhu-ok');
+      }, 900);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+
+  function fallbackCopy(text, done) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;top:-100px;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) {}
+    ta.remove();
+  }
+
   /* ---------------- 验证码提取 ---------------- */
 
   function extractCode(subject, excerpt) {
@@ -119,145 +135,302 @@
     return '';
   }
 
-  /* ---------------- 数据加载 ---------------- */
+  /* ---------------- 渠道账号 ---------------- */
 
-  function load() {
-    if (state.loading) return Promise.resolve();
-    state.loading = true;
-    state.failed = [];
-    setStatus('正在读取账号列表…');
-
-    return api('/outlook/accounts').then(function (data) {
-      var accounts = (data.accounts || []).filter(function (a) {
-        return ['invalid', 'no_token', 'pending_oauth'].indexOf(a.token_status) === -1;
-      });
-      accounts.sort(function (a, b) {
-        return String(b.token_renewed_at || b.last_checked_at || '').localeCompare(String(a.token_renewed_at || a.last_checked_at || ''));
-      });
-      state.accounts = accounts;
-      renderAccountOptions();
-
-      var take = accounts.slice(0, Math.max(1, state.maxAccounts));
-      setStatus('正在拉取 ' + take.length + '/' + accounts.length + ' 个账号的收件…');
-
-      var all = [];
-      var done = 0;
-      return pool(take, CFG.concurrency, function (a) {
-        return api('/outlook/accounts/' + encodeURIComponent(a.email) + '/mailbox?limit=' + CFG.perAccount)
-          .then(function (box) {
-            (box.messages || []).forEach(function (m) {
-              all.push({
-                key: a.email + '|' + m.id,
-                acct: a.email,
-                id: m.id,
-                from: m.from || '',
-                subject: m.subject || '(无主题)',
-                excerpt: m.excerpt || '',
-                receivedAt: m.receivedAt || '',
-                recipient: m.recipientAddress || '',
-                code: extractCode(m.subject, m.excerpt)
-              });
-            });
+  function loadAccounts(svc) {
+    if (svc === 'outlook') {
+      return api('/outlook/accounts').then(function (d) {
+        return (d.accounts || [])
+          .filter(function (a) { return ['invalid', 'no_token', 'pending_oauth'].indexOf(a.token_status) === -1; })
+          .sort(function (a, b) {
+            return String(b.token_renewed_at || b.last_checked_at || '')
+              .localeCompare(String(a.token_renewed_at || a.last_checked_at || ''));
           })
-          .catch(function (err) {
-            state.failed.push(a.email + ': ' + (err && err.message ? err.message : '失败'));
-          })
-          .then(function () {
-            done++;
-            setStatus('正在拉取 ' + done + '/' + take.length + ' 个账号…');
+          .map(function (a) {
+            return {
+              id: a.email,
+              label: a.email,
+              sub: a.account_type || '',
+              badge: a.token_status === 'valid' ? 'ok' : 'warn'
+            };
           });
-      }).then(function () {
-        all.sort(function (x, y) {
-          var tx = Date.parse(x.receivedAt) || 0;
-          var ty = Date.parse(y.receivedAt) || 0;
-          if (tx !== ty) return ty - tx;
-          return x.key < y.key ? -1 : 1;
-        });
-        state.rows = all;
-        state.lastAt = Date.now();
-        renderRows();
-        var msg = take.length + ' 个账号 · ' + all.length + ' 封 · ' + stamp() + ' 更新';
-        if (state.failed.length) msg += ' · ' + state.failed.length + ' 个失败';
-        setStatus(msg, state.failed);
       });
-    }).catch(function (err) {
-      setStatus('加载失败：' + (err && err.message ? err.message : err), [String(err && err.message)]);
-    }).then(function () {
-      state.loading = false;
+    }
+    if (svc === 'icloud') {
+      return api('/icloud/addresses').then(function (d) {
+        return (d.addresses || []).map(function (a) {
+          return {
+            id: a.hme,
+            label: a.hme,
+            sub: a.state || '',
+            badge: a.state === 'active' ? 'ok' : ''
+          };
+        });
+      });
+    }
+    return api('/inboxes?pageSize=100').then(function (d) {
+      return (d.inboxes || []).map(function (i) {
+        return {
+          id: i.id,
+          label: i.address,
+          sub: i.provider + ' · ' + i.status,
+          badge: i.status === 'active' ? 'ok' : ''
+        };
+      });
     });
   }
 
-  /* ---------------- 界面 ---------------- */
+  function currentAccounts() {
+    return state.accounts[state.svc] || [];
+  }
 
-  var root, listEl, statusEl, acctSel, qInput, autoBox, maxInput;
+  function currentAccount() {
+    var list = currentAccounts();
+    var id = state.picked[state.svc];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return list[0] || null;
+  }
+
+  /* ---------------- 邮件拉取 ---------------- */
+
+  function normMessage(acctId, m) {
+    return {
+      key: acctId + '|' + m.id,
+      acct: acctId,
+      id: m.id,
+      from: m.from || '',
+      subject: m.subject || '(无主题)',
+      excerpt: m.excerpt || '',
+      receivedAt: m.receivedAt || '',
+      recipient: m.recipientAddress || '',
+      code: extractCode(m.subject, m.excerpt)
+    };
+  }
+
+  function sortRows(rows) {
+    rows.sort(function (x, y) {
+      var tx = Date.parse(x.receivedAt) || 0;
+      var ty = Date.parse(y.receivedAt) || 0;
+      if (tx !== ty) return ty - tx;
+      return x.key < y.key ? -1 : 1;
+    });
+    return rows;
+  }
+
+  function mailboxPath(acct, token) {
+    if (state.svc === 'outlook') {
+      var limit = state.view === 'latest' ? LATEST : PAGE_SIZE;
+      var p = '/outlook/accounts/' + encodeURIComponent(acct.id) + '/mailbox?limit=' + limit;
+      if (token) p += '&pageToken=' + encodeURIComponent(token);
+      return p;
+    }
+    if (state.svc === 'icloud') {
+      return '/icloud/addresses/' + encodeURIComponent(acct.id) + '/messages';
+    }
+    return '/inbox/' + encodeURIComponent(acct.id) + '/messages';
+  }
+
+  function loadMessages(opts) {
+    opts = opts || {};
+    var acct = currentAccount();
+    var seq = ++state.seq;
+
+    if (!acct) {
+      state.rows = [];
+      state.nextToken = null;
+      state.truncated = false;
+      renderMain();
+      renderRows();
+      setStatus('这个渠道还没有邮箱');
+      return Promise.resolve();
+    }
+
+    var append = !!opts.append;
+    if (!append) {
+      state.rows = [];
+      state.nextToken = null;
+      state.truncated = false;
+      renderRows();
+    }
+
+    state.loading = true;
+    setStatus(append ? '正在加载下一页…' : '正在读取 ' + acct.label + ' …');
+
+    return api(mailboxPath(acct, append ? state.nextToken : null), { timeout: 60000 })
+      .then(function (d) {
+        if (seq !== state.seq) return;
+        var list = d.messages || (d.message ? [d.message] : []);
+        var rows = list.map(function (m) { return normMessage(acct.id, m); });
+
+        if (state.svc === 'outlook') {
+          state.nextToken = d.nextPageToken || null;
+          state.truncated = !!d.truncated;
+          state.rows = sortRows(append ? state.rows.concat(rows) : rows);
+          if (state.view === 'latest') state.rows = state.rows.slice(0, LATEST);
+        } else {
+          state.nextToken = null;
+          state.truncated = false;
+          state.rows = sortRows(rows);
+          if (state.view === 'latest') state.rows = state.rows.slice(0, LATEST);
+        }
+
+        renderRows();
+        var msg = state.rows.length + ' 封 · ' + stamp() + ' 更新';
+        if (state.view === 'all' && state.truncated) msg += ' · 还有更多';
+        setStatus(msg);
+      })
+      .catch(function (err) {
+        if (seq !== state.seq) return;
+        setStatus('读取失败：' + (err && err.message ? err.message : err), true);
+        renderRows(true, err && err.message);
+      })
+      .then(function () {
+        if (seq === state.seq) state.loading = false;
+      });
+  }
+
+  function loadCredentials() {
+    if (state.creds) return Promise.resolve(state.creds);
+    return api('/outlook/ext/credentials', { timeout: 20000 })
+      .then(function (d) {
+        var map = {};
+        (d.credentials || []).forEach(function (r) { map[r.email] = r.password || ''; });
+        state.creds = map;
+        return map;
+      })
+      .catch(function () {
+        state.creds = {};
+        return state.creds;
+      });
+  }
+
+  /* ---------------- 界面骨架 ---------------- */
+
+  var root, svcSel, qInput, acctListEl, addrTextEl, listEl, statusEl, viewBtns, moreBtn, copyPassBtn;
 
   function build() {
     root = document.createElement('div');
     root.className = 'mhu-root';
     root.innerHTML = [
-      '<button class="mhu-fab" type="button" title="统一收件">',
-      '  <span class="mhu-fab-ico">✉</span><span>统一收件</span>',
-      '</button>',
-      '<div class="mhu-overlay" hidden>',
-      '  <div class="mhu-panel" role="dialog" aria-label="统一收件">',
-      '    <header class="mhu-head">',
-      '      <div class="mhu-title">统一收件<span class="mhu-sub">所有 Outlook 账号的最新邮件</span></div>',
-      '      <button class="mhu-x" type="button" title="关闭">×</button>',
+      '<button class="mhu-fab" type="button" title="统一收件"><span class="mhu-fab-ico">✉</span><span>统一收件</span></button>',
+      '<div class="mhu-overlay" hidden><div class="mhu-shell" role="dialog" aria-label="统一收件">',
+      '  <aside class="mhu-side">',
+      '    <div class="mhu-side-top">',
+      '      <select class="mhu-svc" title="切换渠道"></select>',
+      '      <input class="mhu-q" type="search" placeholder="搜索邮箱">',
+      '    </div>',
+      '    <div class="mhu-accts"></div>',
+      '    <div class="mhu-side-foot"><span class="mhu-count"></span></div>',
+      '  </aside>',
+      '  <main class="mhu-main">',
+      '    <header class="mhu-main-head">',
+      '      <div class="mhu-addr-row">',
+      '        <span class="mhu-addr" title="">—</span>',
+      '        <div class="mhu-copy">',
+      '          <button class="mhu-btn mhu-copy-mail" type="button" title="复制邮箱地址">复制邮箱</button>',
+      '          <button class="mhu-btn mhu-copy-pass" type="button" title="复制账号密码">复制密码</button>',
+      '        </div>',
+      '        <button class="mhu-x" type="button" title="关闭">×</button>',
+      '      </div>',
+      '      <div class="mhu-views">',
+      '        <div class="mhu-seg">',
+      '          <button class="mhu-seg-btn" type="button" data-view="latest">最后 5 封</button>',
+      '          <button class="mhu-seg-btn" type="button" data-view="all">全部</button>',
+      '        </div>',
+      '        <button class="mhu-btn mhu-refresh" type="button">刷新</button>',
+      '      </div>',
       '    </header>',
-      '    <div class="mhu-bar">',
-      '      <select class="mhu-sel" title="按邮箱筛选"></select>',
-      '      <input class="mhu-q" type="search" placeholder="搜发件人 / 主题 / 验证码">',
-      '      <label class="mhu-auto"><input type="checkbox"> 自动刷新</label>',
-      '      <label class="mhu-max" title="最多拉取多少个账号">上限<input type="number" min="1" step="1"></label>',
-      '      <button class="mhu-btn mhu-refresh" type="button">刷新</button>',
-      '    </div>',
-      '    <div class="mhu-cols">',
-      '      <span>时间</span><span>收件邮箱</span><span>发件人</span><span>主题</span><span>验证码</span>',
-      '    </div>',
+      '    <div class="mhu-cols"><span>时间</span><span>发件人</span><span>主题</span><span>验证码</span></div>',
       '    <div class="mhu-list"></div>',
+      '    <div class="mhu-more-wrap"><button class="mhu-btn mhu-more" type="button" hidden>加载更多</button></div>',
       '    <footer class="mhu-status"></footer>',
-      '  </div>',
-      '</div>'
+      '  </main>',
+      '</div></div>'
     ].join('');
 
     document.body.appendChild(root);
 
+    svcSel = root.querySelector('.mhu-svc');
+    qInput = root.querySelector('.mhu-q');
+    acctListEl = root.querySelector('.mhu-accts');
+    addrTextEl = root.querySelector('.mhu-addr');
     listEl = root.querySelector('.mhu-list');
     statusEl = root.querySelector('.mhu-status');
-    acctSel = root.querySelector('.mhu-sel');
-    qInput = root.querySelector('.mhu-q');
-    autoBox = root.querySelector('.mhu-auto input');
-    maxInput = root.querySelector('.mhu-max input');
+    viewBtns = root.querySelectorAll('.mhu-seg-btn');
+    moreBtn = root.querySelector('.mhu-more');
+    copyPassBtn = root.querySelector('.mhu-copy-pass');
 
-    autoBox.checked = state.auto;
-    maxInput.value = String(state.maxAccounts);
+    svcSel.innerHTML = SERVICES.map(function (s) {
+      return '<option value="' + s.id + '">' + esc(s.label) + '</option>';
+    }).join('');
+    svcSel.value = state.svc;
 
     root.querySelector('.mhu-fab').addEventListener('click', open);
     root.querySelector('.mhu-x').addEventListener('click', close);
-    root.querySelector('.mhu-refresh').addEventListener('click', function () { load(); });
+    root.querySelector('.mhu-refresh').addEventListener('click', function () { loadMessages(); });
 
-    acctSel.addEventListener('change', function () {
-      state.filterAcct = acctSel.value;
-      renderRows();
+    moreBtn.addEventListener('click', function () {
+      if (!state.nextToken) return;
+      moreBtn.disabled = true;
+      loadMessages({ append: true }).then(function () { moreBtn.disabled = false; });
+    });
+
+    svcSel.addEventListener('change', function () {
+      state.svc = svcSel.value;
+      localStorage.setItem(PREFIX + '.svc', state.svc);
+      state.rows = [];
+      state.nextToken = null;
+      renderAccounts();
+      loadMessages();
     });
 
     qInput.addEventListener('input', function () {
       state.q = qInput.value;
-      renderRows();
+      renderAccounts();
     });
 
-    autoBox.addEventListener('change', function () {
-      state.auto = autoBox.checked;
-      localStorage.setItem(PREFIX + '.auto', state.auto ? '1' : '0');
-      schedule();
+    Array.prototype.forEach.call(viewBtns, function (btn) {
+      btn.addEventListener('click', function () {
+        var v = btn.getAttribute('data-view');
+        if (v === state.view) return;
+        state.view = v;
+        renderViewButtons();
+        loadMessages();          // 切视图触发一次刷新
+      });
     });
 
-    maxInput.addEventListener('change', function () {
-      var v = Math.max(1, Math.min(500, Number(maxInput.value) || CFG.maxAccounts));
-      state.maxAccounts = v;
-      maxInput.value = String(v);
-      localStorage.setItem(PREFIX + '.max', String(v));
-      load();
+    root.querySelector('.mhu-copy-mail').addEventListener('click', function () {
+      var acct = currentAccount();
+      if (acct) copyText(acct.label, root.querySelector('.mhu-copy-mail'));
+    });
+
+    copyPassBtn.addEventListener('click', function () {
+      var acct = currentAccount();
+      if (!acct) return;
+      if (state.svc !== 'outlook') {
+        setStatus('这个渠道没有账号密码（别名/临时地址）', true);
+        return;
+      }
+      var btn = copyPassBtn;
+      btn.disabled = true;
+      loadCredentials().then(function (map) {
+        btn.disabled = false;
+        var pw = map[acct.label];
+        if (!pw) {
+          setStatus('库里没有这个账号的密码（导入时未写 password 字段）', true);
+          return;
+        }
+        copyText(pw, btn);
+        setStatus('密码已复制');
+      });
+    });
+
+    acctListEl.addEventListener('click', function (e) {
+      var item = e.target.closest('.mhu-acct');
+      if (!item) return;
+      state.picked[state.svc] = item.getAttribute('data-id');
+      renderAccounts();
+      loadMessages();
     });
 
     document.addEventListener('keydown', function (e) {
@@ -268,96 +441,101 @@
       if (e.target === root.querySelector('.mhu-overlay')) close();
     });
 
-    renderAccountOptions();
+    renderViewButtons();
+    renderAccounts();
     setStatus('点「刷新」开始拉取');
   }
 
-  function open() {
-    root.querySelector('.mhu-overlay').hidden = false;
-    document.documentElement.style.overflow = 'hidden';
-    var token = getToken();
-    if (!token) {
-      setStatus('未登录：请先在面板用管理员密钥登录，再回来点刷新', ['no token']);
-      return;
-    }
-    if (!state.rows.length && !state.loading) load();
-    schedule();
-  }
-
-  function close() {
-    root.querySelector('.mhu-overlay').hidden = true;
-    document.documentElement.style.overflow = '';
-    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
-  }
-
-  function schedule() {
-    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
-    if (!state.auto) return;
-    if (root.querySelector('.mhu-overlay').hidden) return;
-    state.timer = setTimeout(function () {
-      load().then(function () { schedule(); });
-    }, CFG.refreshMs);
-  }
-
-  function renderAccountOptions() {
-    var html = ['<option value="">全部邮箱（' + state.accounts.length + '）</option>'];
-    state.accounts.forEach(function (a) {
-      html.push('<option value="' + esc(a.email) + '">' + esc(a.email) + '</option>');
+  function renderViewButtons() {
+    Array.prototype.forEach.call(viewBtns, function (btn) {
+      btn.classList.toggle('on', btn.getAttribute('data-view') === state.view);
     });
-    acctSel.innerHTML = html.join('');
-    acctSel.value = state.filterAcct;
   }
 
-  function currentRows() {
+  function renderAccounts() {
+    var list = currentAccounts();
     var q = state.q.trim().toLowerCase();
-    return state.rows.filter(function (r) {
-      if (state.filterAcct && r.acct !== state.filterAcct) return false;
-      if (!q) return true;
-      return (r.from + ' ' + r.subject + ' ' + r.code + ' ' + r.acct + ' ' + r.recipient).toLowerCase().indexOf(q) !== -1;
-    });
+    var picked = state.picked[state.svc];
+
+    if (!picked && list.length) {
+      picked = list[0].id;
+      state.picked[state.svc] = picked;
+    }
+
+    var shown = q ? list.filter(function (a) {
+      return (a.label + ' ' + (a.sub || '')).toLowerCase().indexOf(q) !== -1;
+    }) : list;
+
+    if (!shown.length) {
+      acctListEl.innerHTML = '<div class="mhu-side-empty">' +
+        (list.length ? '没有匹配的邮箱' : '这个渠道还没有邮箱') + '</div>';
+    } else {
+      acctListEl.innerHTML = shown.map(function (a) {
+        return '<button class="mhu-acct' + (a.id === picked ? ' on' : '') + '" type="button" data-id="' + esc(a.id) + '">' +
+          '<span class="mhu-dot ' + (a.badge || '') + '"></span>' +
+          '<span class="mhu-acct-txt"><span class="mhu-acct-label" title="' + esc(a.label) + '">' + esc(a.label) + '</span>' +
+          (a.sub ? '<span class="mhu-acct-sub">' + esc(a.sub) + '</span>' : '') + '</span>' +
+          '</button>';
+      }).join('');
+    }
+
+    root.querySelector('.mhu-count').textContent = list.length + ' 个邮箱';
+    renderMain();
   }
 
-  function renderRows() {
-    var rows = currentRows();
-    if (!rows.length) {
-      listEl.innerHTML = '<div class="mhu-empty">' + (state.rows.length ? '没有匹配的邮件' : '还没有数据，点刷新') + '</div>';
-      return;
-    }
-    var out = [];
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      out.push(
-        '<div class="mhu-row" data-key="' + esc(r.key) + '">' +
-        '<span class="mhu-t">' + fmtTime(r.receivedAt) + '</span>' +
-        '<span class="mhu-a" title="' + esc(r.acct) + '">' + esc(r.acct) + '</span>' +
-        '<span class="mhu-f" title="' + esc(r.from) + '">' + esc(shortFrom(r.from)) + '</span>' +
-        '<span class="mhu-s" title="' + esc(r.subject) + '">' + esc(r.subject) + '</span>' +
-        (r.code
-          ? '<span class="mhu-c"><button class="mhu-code" type="button" data-code="' + esc(r.code) + '" title="点击复制">' + esc(r.code) + '</button></span>'
-          : '<span class="mhu-c mhu-nocode">—</span>') +
-        '</div>'
-      );
-    }
-    listEl.innerHTML = out.join('');
+  function renderMain() {
+    var acct = currentAccount();
+    addrTextEl.textContent = acct ? acct.label : '—';
+    addrTextEl.title = acct ? acct.label : '';
+    copyPassBtn.hidden = state.svc !== 'outlook';
+    root.querySelector('.mhu-copy-mail').disabled = !acct;
+    copyPassBtn.disabled = !acct;
   }
 
-  function setStatus(text, errors) {
+  function renderRows(error, errMsg) {
+    if (error) {
+      listEl.innerHTML = '<div class="mhu-empty mhu-bad">' + esc(errMsg || '读取失败') + '</div>';
+    } else if (!state.rows.length) {
+      listEl.innerHTML = '<div class="mhu-empty">' + (state.loading ? '正在读取…' : '没有邮件') + '</div>';
+    } else {
+      listEl.innerHTML = state.rows.map(function (r) {
+        return '<div class="mhu-row" data-key="' + esc(r.key) + '">' +
+          '<span class="mhu-t">' + fmtTime(r.receivedAt) + '</span>' +
+          '<span class="mhu-f" title="' + esc(r.from) + '">' + esc(shortFrom(r.from)) + '</span>' +
+          '<span class="mhu-s" title="' + esc(r.subject) + '">' + esc(r.subject) + '</span>' +
+          (r.code
+            ? '<span class="mhu-c"><button class="mhu-code" type="button" data-code="' + esc(r.code) + '" title="点击复制">' + esc(r.code) + '</button></span>'
+            : '<span class="mhu-c mhu-nocode">—</span>') +
+          '</div>';
+      }).join('');
+    }
+    moreBtn.hidden = !(state.view === 'all' && state.svc === 'outlook' && state.truncated && state.nextToken);
+    if (!moreBtn.hidden) moreBtn.textContent = '加载更多（已显示 ' + state.rows.length + ' 封）';
+    state.expanded = '';
+  }
+
+  function setStatus(text, bad) {
     statusEl.textContent = text || '';
-    statusEl.title = errors && errors.length ? errors.join('\n') : '';
-    statusEl.classList.toggle('mhu-bad', !!(errors && errors.length));
+    statusEl.classList.toggle('mhu-bad', !!bad);
   }
 
   /* ---------------- 正文展开 ---------------- */
+
+  function detailPath(row) {
+    if (state.svc === 'outlook') {
+      return '/outlook/accounts/' + encodeURIComponent(row.acct) + '/mailbox/' + encodeURIComponent(row.id);
+    }
+    if (state.svc === 'icloud') {
+      return '/icloud/addresses/' + encodeURIComponent(row.acct) + '/messages/' + encodeURIComponent(row.id);
+    }
+    return '/inbox/' + encodeURIComponent(row.acct) + '/messages/' + encodeURIComponent(row.id);
+  }
 
   function onListClick(e) {
     var codeBtn = e.target.closest('.mhu-code');
     if (codeBtn) {
       e.stopPropagation();
-      var code = codeBtn.getAttribute('data-code');
-      navigator.clipboard.writeText(code).then(function () {
-        codeBtn.textContent = '已复制';
-        setTimeout(function () { codeBtn.textContent = code; }, 900);
-      }).catch(function () {});
+      copyText(codeBtn.getAttribute('data-code'), codeBtn);
       return;
     }
 
@@ -383,14 +561,16 @@
     box.innerHTML = '<div class="mhu-loading">正在读取正文…</div>';
     row.insertAdjacentElement('afterend', box);
 
-    api('/outlook/accounts/' + encodeURIComponent(found.acct) + '/mailbox/' + encodeURIComponent(found.id), { timeout: 25000 })
-      .then(function (d) {
+    api(detailPath(found), { timeout: 40000 })
+      .then(function (raw) {
+        var d = raw && raw.message ? raw.message : (raw || {});
         var body = d.html || '';
         var text = d.text || '';
         box.innerHTML = '';
         var meta = document.createElement('div');
         meta.className = 'mhu-meta';
-        meta.textContent = (d.from || found.from) + ' · ' + (d.subject || found.subject) + (found.recipient ? ' · 收件人 ' + found.recipient : '');
+        meta.textContent = (d.from || found.from) + ' · ' + (d.subject || found.subject) +
+          (found.recipient ? ' · 收件人 ' + found.recipient : '');
         box.appendChild(meta);
 
         var frame = document.createElement('iframe');
@@ -400,14 +580,45 @@
         frame.addEventListener('load', function () {
           try {
             var h = frame.contentDocument.documentElement.scrollHeight;
-            frame.style.height = Math.min(Math.max(160, h + 16), Math.round(window.innerHeight * 0.6)) + 'px';
+            frame.style.height = Math.min(Math.max(160, h + 16), Math.round(window.innerHeight * 0.55)) + 'px';
           } catch (err) { frame.style.height = '320px'; }
         });
         box.appendChild(frame);
       })
       .catch(function (err) {
-        box.innerHTML = '<div class="mhu-loading mhu-bad">正文读取失败：' + esc(err.message) + '</div>';
+        box.innerHTML = '<div class="mhu-loading mhu-bad">正文读取失败：' + esc(err && err.message) + '</div>';
       });
+  }
+
+  /* ---------------- 打开 / 关闭 ---------------- */
+
+  function open() {
+    root.querySelector('.mhu-overlay').hidden = false;
+    document.documentElement.style.overflow = 'hidden';
+    if (!getToken()) {
+      setStatus('未登录：请先在面板用管理员密钥登录', true);
+      return;
+    }
+    var svc = state.svc;
+    if (!state.accounts[svc]) {
+      setStatus('正在读取邮箱列表…');
+      loadAccounts(svc).then(function (list) {
+        state.accounts[svc] = list;
+        renderAccounts();
+        loadMessages();
+      }).catch(function (err) {
+        setStatus('读取邮箱列表失败：' + (err && err.message ? err.message : err), true);
+      });
+    } else {
+      renderAccounts();
+      loadMessages();
+    }
+    if (svc === 'outlook') loadCredentials();
+  }
+
+  function close() {
+    root.querySelector('.mhu-overlay').hidden = true;
+    document.documentElement.style.overflow = '';
   }
 
   /* ---------------- 样式 ---------------- */
@@ -415,57 +626,93 @@
   function style() {
     if (document.getElementById('mhu-style')) return;
     var css = [
-      '.mhu-root{--bg:#fff;--fg:#1b1c1f;--mut:#6b7280;--line:#e7e8ec;--soft:#f6f7f9;--acc:#2f6fed;--bad:#c0392b;',
+      '.mhu-root{--bg:#fff;--fg:#1b1c1f;--mut:#6b7280;--line:#e7e8ec;--soft:#f6f7f9;--acc:#2f6fed;--bad:#c0392b;--ok:#12805c;',
       'font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}',
-      '@media (prefers-color-scheme:dark){.mhu-root{--bg:#17181c;--fg:#e8e9ec;--mut:#9aa0a8;--line:#2c2e34;--soft:#1f2126;--acc:#6f9bff;--bad:#ff8a7a;}}',
+      '@media (prefers-color-scheme:dark){.mhu-root{--bg:#17181c;--fg:#e8e9ec;--mut:#9aa0a8;--line:#2c2e34;--soft:#1f2126;--acc:#6f9bff;--bad:#ff8a7a;--ok:#4ecb9a;}}',
       '.mhu-fab{position:fixed;right:22px;bottom:22px;z-index:2147483000;display:flex;align-items:center;gap:8px;',
       'padding:11px 16px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--fg);',
       'box-shadow:0 8px 24px rgba(0,0,0,.16);cursor:pointer;font:inherit;}',
       '.mhu-fab:hover{border-color:var(--acc);color:var(--acc);}',
       '.mhu-fab-ico{font-size:16px;}',
-      '.mhu-overlay{position:fixed;inset:0;z-index:2147483001;background:rgba(8,10,14,.42);backdrop-filter:blur(3px);',
-      'display:flex;align-items:center;justify-content:center;}',
+      '.mhu-overlay{position:fixed;inset:0;z-index:2147483001;background:rgba(8,10,14,.42);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;}',
       '.mhu-overlay[hidden]{display:none;}',
-      '.mhu-panel{width:min(1180px,96vw);height:min(86vh,900px);background:var(--bg);color:var(--fg);',
-      'border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.3);display:flex;flex-direction:column;overflow:hidden;}',
-      '.mhu-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);}',
-      '.mhu-title{font-weight:650;font-size:15px;display:flex;align-items:baseline;gap:10px;}',
-      '.mhu-sub{font-weight:400;font-size:12px;color:var(--mut);}',
-      '.mhu-x{width:32px;height:32px;border:0;border-radius:8px;background:transparent;color:var(--mut);font-size:20px;cursor:pointer;}',
+      '.mhu-shell{display:flex;width:min(1240px,97vw);height:min(88vh,940px);background:var(--bg);color:var(--fg);',
+      'border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.3);overflow:hidden;}',
+
+      /* 边栏 */
+      '.mhu-side{flex:0 0 272px;width:272px;display:flex;flex-direction:column;background:var(--soft);border-right:1px solid var(--line);min-width:0;}',
+      '.mhu-side-top{padding:12px 12px 10px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px;}',
+      '.mhu-svc{height:34px;width:100%;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);',
+      'font:inherit;font-size:13px;padding:0 8px;outline:none;cursor:pointer;}',
+      '.mhu-q{height:32px;width:100%;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);',
+      'font:inherit;font-size:13px;padding:0 10px;outline:none;box-sizing:border-box;}',
+      '.mhu-svc:focus,.mhu-q:focus{border-color:var(--acc);}',
+      '.mhu-accts{flex:1;overflow:auto;padding:6px;}',
+      '.mhu-acct{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 9px;border:0;border-radius:8px;',
+      'background:transparent;color:var(--fg);font:inherit;cursor:pointer;border-left:2px solid transparent;}',
+      '.mhu-acct:hover{background:var(--bg);}',
+      '.mhu-acct.on{background:var(--bg);border-left-color:var(--acc);}',
+      '.mhu-dot{flex:0 0 6px;width:6px;height:6px;border-radius:50%;background:var(--mut);opacity:.45;}',
+      '.mhu-dot.ok{background:var(--ok);opacity:1;}',
+      '.mhu-dot.warn{background:#e0a800;opacity:1;}',
+      '.mhu-acct-txt{min-width:0;display:flex;flex-direction:column;}',
+      '.mhu-acct-label{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.mhu-acct-sub{font-size:11px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.mhu-side-empty{padding:24px 12px;text-align:center;color:var(--mut);font-size:12.5px;}',
+      '.mhu-side-foot{padding:8px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--mut);}',
+
+      /* 右侧 */
+      '.mhu-main{flex:1;display:flex;flex-direction:column;min-width:0;}',
+      '.mhu-main-head{padding:12px 16px 10px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px;}',
+      '.mhu-addr-row{display:flex;align-items:center;gap:10px;}',
+      '.mhu-addr{font-weight:650;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}',
+      '.mhu-copy{display:flex;gap:6px;margin-left:auto;}',
+      '.mhu-x{width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--mut);font-size:20px;cursor:pointer;flex:0 0 auto;}',
       '.mhu-x:hover{background:var(--soft);color:var(--fg);}',
-      '.mhu-bar{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap;}',
-      '.mhu-sel,.mhu-q,.mhu-max input{height:32px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);',
-      'font:inherit;font-size:13px;padding:0 8px;outline:none;}',
-      '.mhu-sel{max-width:280px;}',
-      '.mhu-q{flex:1;min-width:180px;}',
-      '.mhu-sel:focus,.mhu-q:focus,.mhu-max input:focus{border-color:var(--acc);}',
-      '.mhu-auto,.mhu-max{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);white-space:nowrap;}',
-      '.mhu-max input{width:64px;}',
-      '.mhu-btn{height:32px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);',
-      'font:inherit;font-size:13px;cursor:pointer;}',
+      '.mhu-views{display:flex;align-items:center;gap:10px;}',
+      '.mhu-seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;}',
+      '.mhu-seg-btn{height:30px;padding:0 12px;border:0;background:var(--bg);color:var(--mut);font:inherit;font-size:12.5px;cursor:pointer;}',
+      '.mhu-seg-btn+.mhu-seg-btn{border-left:1px solid var(--line);}',
+      '.mhu-seg-btn:hover{color:var(--fg);}',
+      '.mhu-seg-btn.on{background:var(--acc);color:#fff;}',
+      '.mhu-btn{height:30px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);',
+      'font:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap;}',
       '.mhu-btn:hover{border-color:var(--acc);color:var(--acc);}',
-      '.mhu-cols,.mhu-row{display:grid;grid-template-columns:88px 190px 150px minmax(0,1fr) 96px;gap:10px;align-items:center;}',
-      '.mhu-cols{padding:8px 18px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--mut);border-bottom:1px solid var(--line);}',
+      '.mhu-btn:disabled{opacity:.5;cursor:default;}',
+      '.mhu-ok{color:var(--ok)!important;border-color:var(--ok)!important;}',
+      '.mhu-refresh{margin-left:auto;}',
+
+      /* 列表 */
+      '.mhu-cols,.mhu-row{display:grid;grid-template-columns:88px 150px minmax(0,1fr) 96px;gap:10px;align-items:center;}',
+      '.mhu-cols{padding:8px 16px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--mut);border-bottom:1px solid var(--line);}',
       '.mhu-list{flex:1;overflow:auto;}',
-      '.mhu-row{padding:9px 18px;border-bottom:1px solid var(--line);cursor:pointer;font-size:13px;}',
+      '.mhu-row{padding:9px 16px;border-bottom:1px solid var(--line);cursor:pointer;font-size:13px;}',
       '.mhu-row:hover{background:var(--soft);}',
       '.mhu-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.mhu-t{color:var(--mut);font-variant-numeric:tabular-nums;font-size:12px;}',
-      '.mhu-a{color:var(--mut);font-size:12px;}',
+      '.mhu-f{color:var(--fg);font-size:12.5px;}',
       '.mhu-s{color:var(--fg);}',
       '.mhu-code{border:1px solid var(--acc);background:transparent;color:var(--acc);border-radius:6px;padding:2px 8px;',
       'font:600 12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;cursor:pointer;letter-spacing:.06em;}',
       '.mhu-code:hover{background:var(--acc);color:#fff;}',
       '.mhu-nocode{color:var(--mut);font-size:12px;}',
-      '.mhu-detail{padding:0 18px 14px;background:var(--soft);border-bottom:1px solid var(--line);}',
+      '.mhu-detail{padding:0 16px 14px;background:var(--soft);border-bottom:1px solid var(--line);}',
       '.mhu-meta{padding:10px 0;font-size:12px;color:var(--mut);word-break:break-all;}',
       '.mhu-frame{width:100%;height:320px;border:1px solid var(--line);border-radius:8px;background:#fff;}',
       '.mhu-loading{padding:14px 0;font-size:13px;color:var(--mut);}',
-      '.mhu-empty{padding:40px 18px;text-align:center;color:var(--mut);font-size:13px;}',
-      '.mhu-status{padding:8px 18px;border-top:1px solid var(--line);font-size:12px;color:var(--mut);}',
+      '.mhu-empty{padding:40px 16px;text-align:center;color:var(--mut);font-size:13px;}',
+      '.mhu-more-wrap{display:flex;justify-content:center;padding:10px;}',
+      '.mhu-more-wrap .mhu-more[hidden]{display:none;}',
+      '.mhu-status{padding:8px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--mut);}',
       '.mhu-status.mhu-bad{color:var(--bad);}',
       '.mhu-bad{color:var(--bad)!important;}',
-      '@media (max-width:720px){.mhu-cols,.mhu-row{grid-template-columns:70px 1fr 84px;}.mhu-a,.mhu-cols span:nth-child(2){display:none;}}'
+
+      '@media (max-width:760px){',
+      '.mhu-side{flex:0 0 200px;width:200px;}',
+      '.mhu-cols,.mhu-row{grid-template-columns:64px minmax(0,1fr) 78px;}',
+      '.mhu-f,.mhu-cols span:nth-child(2){display:none;}',
+      '.mhu-copy .mhu-btn{padding:0 8px;font-size:11.5px;}',
+      '}'
     ].join('');
     var el = document.createElement('style');
     el.id = 'mhu-style';
@@ -482,7 +729,6 @@
     listEl.addEventListener('click', onListClick);
   }
 
-  // 扩展到得比登录早：先等 token 出现，再注入界面
   function whenAuthed() {
     if (!getToken()) {
       setTimeout(whenAuthed, 1500);
