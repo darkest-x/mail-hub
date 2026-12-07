@@ -150,7 +150,7 @@
             return {
               id: a.email,
               label: a.email,
-              sub: a.account_type || '',
+              sub: a.account_type === 'long' ? '长期账号' : a.account_type === 'short' ? '短期账号' : '',
               badge: a.token_status === 'valid' ? 'ok' : 'warn'
             };
           });
