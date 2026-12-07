@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%2334d399'/><stop offset='100%25' stop-color='%232dd4bf'/></linearGradient></defs><rect width='32' height='32' rx='7' fill='url(%23g)'/><path d='M5.5 24 V8.5 L16 19 L26.5 8.5 V24' stroke='%23111318' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<title>Mail Hub</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/css/tokens.css">
+<link rel="stylesheet" href="/assets/css/base.css">
+<link rel="stylesheet" href="/assets/css/shell.css">
+<link rel="stylesheet" href="/assets/css/components.css">
+<link rel="stylesheet" href="/assets/css/features.css">
+<link rel="stylesheet" href="/assets/css/overlays.css">
+<link rel="stylesheet" href="/assets/css/docs.css">
+<link rel="stylesheet" href="/assets/css/utilities.css">
+<link rel="stylesheet" href="/assets/css/responsive.css">
+<link rel="stylesheet" href="/assets/css/states.css">
+<script>
+// Pick the opening view before the first paint. localStorage is synchronous,
+// so the answer is available here; deciding it down in the main script — the
+// last thing on a ~5.7k-line page — flashed the login screen at every
+// already-signed-in reload while the rest of the file parsed.
+try {
+  if (localStorage.getItem('token')) document.documentElement.classList.add('authed');
+  // Theme before first paint too, so a pinned theme never flashes the OS one.
+  const theme = localStorage.getItem('mh-theme');
+  if (theme === 'dark' || theme === 'light') document.documentElement.setAttribute('data-theme', theme);
+} catch (e) { /* storage blocked: fall through to the login screen */ }
+</script>
+</head>
+<body>
+
+<div class="login-screen" id="login-screen">
+  <form class="login-box" data-on-submit="doLogin" data-args='[{"$":"event"}]'>
+    <div class="login-logo">M</div>
+    <h2>Mail Hub</h2>
+    <p data-i18n="login.prompt">请输入 API 密钥登录</p>
+    <input class="login-input" id="login-token" type="password" placeholder="Bearer Token" autofocus>
+    <button class="login-btn" id="login-btn" type="submit" data-i18n="login.btn">登录</button>
+    <div class="login-error" id="login-error"></div>
+  </form>
+</div>
+
+<div class="app" id="app-main">
+  <!-- ─── Sidebar ─── -->
+  <aside class="sidebar">
+    <div class="nav-ind" id="nav-ind" aria-hidden="true"></div>
+    <div class="brand"><div class="logo-icon" aria-hidden="true"><svg viewBox="0 0 32 32" width="22" height="22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 24 V8.5 L16 19 L26.5 8.5 V24"/></svg></div><span class="brand-name">Mail Hub</span></div>
+    <div class="nav-group-title" data-i18n="nav.group_mail">邮箱</div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon active" data-view="dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.34 19a10 10 0 1 1 17.32 0"/><path d="m12 14 4-4"/></svg></div>
+      <span class="tooltip" data-i18n="nav.dashboard">仪表盘</span>
+    </div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="inboxes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg></div>
+      <span class="tooltip" data-i18n="nav.inboxes">收件箱</span>
+    </div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="blocks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg></div>
+      <span class="tooltip" data-i18n="nav.blocks">封禁表</span>
+    </div>
+    <div class="tooltip-wrap" id="nav-services" hidden>
+      <div class="nav-icon" data-view="services"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></div>
+      <span class="tooltip" data-i18n="nav.services">目标服务</span>
+    </div>
+    <div class="nav-sep"></div>
+    <div class="nav-group-title" data-i18n="nav.group_pools">渠道</div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="providers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></div>
+      <span class="tooltip" data-i18n="nav.providers">渠道管理</span>
+    </div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="outlook"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1" fill="currentColor"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div>
+      <span class="tooltip">Outlook</span>
+    </div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="yyds"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 7l4 6 4-6M12 13v4"/></svg></div>
+      <span class="tooltip">YYDS Mail</span>
+    </div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="imap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></div>
+      <span class="tooltip" data-i18n="nav.imap">IMAP 域名邮箱</span>
+    </div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="icloud"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.34 8.5 4.5 4.5 0 0 0 6.5 19Z"/><path d="m9 13 2 2 4-4"/></svg></div>
+      <span class="tooltip" data-i18n="nav.icloud">iCloud 别名</span>
+    </div>
+    <div class="tooltip-wrap" id="nav-templates" hidden>
+      <div class="nav-icon" data-view="templates"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg></div>
+      <span class="tooltip" data-i18n="nav.templates">自定义渠道</span>
+    </div>
+    <div class="nav-sep"></div>
+    <div class="nav-group-title" data-i18n="nav.group_tools">工具</div>
+    <div class="tooltip-wrap">
+      <div class="nav-icon" data-view="gmail-tool"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></div>
+      <span class="tooltip" data-i18n="nav.gmail">Gmail 别名</span>
+    </div>
+    <div class="nav-sep"></div>
+    <div class="sidebar-bottom">
+      <div class="nav-group-title" data-i18n="nav.group_system">系统</div>
+      <div class="tooltip-wrap" id="nav-keys" hidden>
+        <div class="nav-icon" data-view="keys"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg></div>
+        <span class="tooltip" data-i18n="nav.keys">密钥管理</span>
+      </div>
+      <div class="tooltip-wrap" id="nav-settings" hidden>
+        <div class="nav-icon" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.73l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.73v-.51a2 2 0 0 1 1-1.72l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></div>
+        <span class="tooltip" data-i18n="nav.settings">系统设置</span>
+      </div>
+      <div class="tooltip-wrap">
+        <div class="nav-icon" data-view="docs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></div>
+        <span class="tooltip" data-i18n="nav.docs">API 文档</span>
+      </div>
+      <div class="tooltip-wrap">
+        <div class="nav-icon" id="nav-refresh" data-on-click="refreshCurrentView"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></div>
+        <span class="tooltip" data-i18n="nav.refresh">刷新当前页</span>
+      </div>
+      <div class="tooltip-wrap">
+        <div class="nav-icon" data-on-click="toggleLang"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg></div>
+        <span class="tooltip" data-i18n="nav.switch_lang">切换语言</span>
+      </div>
+      <div class="tooltip-wrap">
+        <div class="nav-icon" id="nav-theme" data-on-click="toggleTheme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></div>
+        <span class="tooltip" data-i18n="nav.theme">主题</span>
+      </div>
+      <div class="tooltip-wrap">
+        <div class="nav-icon tone-bad" data-on-click="doLogout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></div>
+        <span class="tooltip" data-i18n="nav.logout">退出登录</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ─── Content ─── -->
+  <main class="main">
+    <div id="time-zone-label" class="main-foot"></div>
+
+    <!-- ══════ Dashboard ══════ -->
+    <div id="v-dashboard" class="view active">
+      <div class="page-header">
+        <div class="page-title-area">
+          <h1 class="page-title" data-i18n="dash.title">仪表盘</h1>
+        </div>
+        <div class="page-stats" id="sys-status" aria-live="polite"><span data-i18n="common.loading">Loading...</span></div>
+        <div class="header-actions">
+          <input class="search-box" placeholder="搜索邮箱、服务…" data-i18n-ph="inbox.search" id="dash-search" data-on-input="filterDashTableDebounced">
+        </div>
+      </div>
+
+      <div class="grid-2col dash-grid">
+        <div class="panel dash-panel">
+          <div class="panel-header">
+            <span class="panel-title"><span data-i18n="dash.recent_inboxes">最近邮箱</span></span>
+          </div>
+          <div class="dash-panel-body">
+            <div class="table-wrap"><table>
+              <thead><tr><th data-i18n="common.address">地址</th><th data-i18n="common.provider">渠道</th><th data-i18n="common.target">目标</th><th data-i18n="common.status">状态</th><th data-i18n="common.time">时间</th><th data-i18n="common.actions">操作</th></tr></thead>
+              <tbody id="dash-inboxes"></tbody>
+            </table></div>
+            <div id="dash-pager"></div>
+          </div>
+        </div>
+        <div class="panel dash-panel">
+          <div class="panel-header"><span class="panel-title"><span class="indicator"></span> <span data-i18n="dash.recent_activity">最近动态</span></span></div>
+          <div class="activity-panel dash-panel-body" id="dash-activity"><div class="activity-note" data-i18n="common.loading">Loading...</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══════ Inboxes ══════ -->
+    <div id="v-inboxes" class="view">
+      <div class="page-header list-only">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="inbox.title">收件箱</h1></div>
+        <div class="header-actions">
+          <div class="filter-row">
+            <select id="filter-status" data-on-change="loadInboxes"><option value="" data-i18n="common.all_status">全部状态</option><option value="active" selected data-i18n="common.active">活跃</option><option value="closed" data-i18n="common.closed">已关闭</option></select>
+            <select id="filter-provider" data-on-change="loadInboxes"><option value="" data-i18n="common.all_providers">全部渠道</option></select>
+          </div>
+        </div>
+      </div>
+
+      <button class="crumb detail-only" data-on-click="exitInboxDetail"><span class="crumb-arrow">&#8592;</span><span data-i18n="inbox.back_to_list">返回邮箱列表</span></button>
+
+      <div class="panel collapsible config-card list-only" id="i-config">
+        <div class="panel-header" data-on-click="toggleFoldPanel" data-args='["i-config",{"$":"event"}]'>
+          <div class="card-tabs" role="tablist">
+            <span class="card-tab-ind" aria-hidden="true"></span>
+              <button class="card-tab" role="tab" data-tab="create" data-on-click="selectConfigTab" data-args='["i-config","create"]'><span class="card-tab-label" data-i18n="inbox.create">创建邮箱</span></button>
+          </div>
+          <button class="fold-toggle" data-i18n-title="common.toggle" title="展开/收起" data-on-click="toggleFoldPanel" data-args='["i-config"]'><span class="collapse-caret"></span></button>
+        </div>
+        <div class="fold-body">
+        <div class="config-pane fold-pad" role="tabpanel" data-pane="create">
+        <div class="form-row">
+          <div class="form-group"><label data-i18n="inbox.for">目标服务</label><input id="i-inbox-for" placeholder="twitter.com"></div>
+          <div class="form-group"><label data-i18n="common.provider">渠道</label><select id="i-inbox-provider"><option value="" data-i18n="inbox.auto">自动调度</option></select></div>
+          <div class="form-group"><label data-i18n="common.domain">域名</label><input id="i-inbox-domain" placeholder="Auto" data-i18n-ph="inbox.auto"></div>
+          <div class="form-group"><label data-i18n="inbox.duration">时长 (分钟)</label><input id="i-inbox-duration" type="number" placeholder="10"></div>
+          <div class="form-group auto-width"><label data-i18n="inbox.alias">别名</label><label id="i-inbox-alias-label" title="仅 Outlook 支持：发放 账号+随机标签@domain，可让同一账号在同一服务上多次注册。部分网站会拒绝含 + 的地址" data-i18n-title="inbox.alias_hint" class="check-label check-field"><input type="checkbox" id="i-inbox-alias"> <span data-i18n="inbox.alias_use">使用别名</span></label></div>
+          <div class="form-group auto-width"><label>&nbsp;</label><button class="btn btn-primary" data-on-click="createInbox" data-args='["i-"]'data-i18n="common.create">创建</button></div>
+        </div>
+        <div id="i-inbox-result"></div>
+        </div>
+        </div>
+      </div>
+
+      <div class="panel list-only">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="inbox.title">邮箱列表</span>
+          <div class="panel-actions">
+            <button class="btn btn-sm" data-on-click="batchReportInbox" data-args='[true]'data-i18n="inbox.batch_success">批量成功</button>
+            <button class="btn btn-sm" data-on-click="batchReportInbox" data-args='[false]'data-i18n="inbox.batch_fail">批量失败</button>
+            <button class="btn btn-sm btn-danger" data-on-click="batchCloseInbox"data-i18n="inbox.batch_close">Batch close</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th><input type="checkbox" id="inbox-check-all" data-on-change="toggleAllInbox" data-args='[{"$":"checked"}]'></th><th data-i18n="common.address">地址</th><th data-i18n="common.provider">渠道</th><th data-i18n="common.target">目标</th><th data-i18n="common.status">状态</th><th data-i18n="common.expires">过期时间</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="inbox-list"></tbody>
+        </table></div>
+        <div id="inbox-pager"></div>
+      </div>
+
+      <div class="detail-area" id="inbox-detail-area"></div>
+    </div>
+
+    <!-- ══════ Blocks ══════ -->
+    <div id="v-blocks" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="block.title">封禁表</h1></div>
+        <div class="header-actions">
+          <div class="filter-row">
+            <input id="block-filter-service" placeholder="按服务筛选" data-i18n-ph="common.service" data-on-input="loadBlocksDebounced">
+            <input id="block-filter-domain" placeholder="按域名筛选" data-i18n-ph="common.domain" data-on-input="loadBlocksDebounced">
+          </div>
+        </div>
+      </div>
+
+      <div class="panel collapsible config-card" id="block-config">
+        <div class="panel-header" data-on-click="toggleFoldPanel" data-args='["block-config",{"$":"event"}]'>
+          <div class="card-tabs" role="tablist">
+            <span class="card-tab-ind" aria-hidden="true"></span>
+              <button class="card-tab" role="tab" data-tab="add" data-on-click="selectConfigTab" data-args='["block-config","add"]'><span class="card-tab-label" data-i18n="block.add_title">添加封禁</span></button>
+              <button class="card-tab" role="tab" data-tab="rule" data-on-click="selectConfigTab" data-args='["block-config","rule"]'><span class="card-tab-label" data-i18n="block.rule_new">新建封禁规则</span></button>
+          </div>
+          <button class="fold-toggle" data-i18n-title="common.toggle" title="展开/收起" data-on-click="toggleFoldPanel" data-args='["block-config"]'><span class="collapse-caret"></span></button>
+        </div>
+        <div class="fold-body">
+        <div class="config-pane fold-pad" role="tabpanel" data-pane="add">
+        <div class="form-row">
+          <div class="form-group"><label data-i18n="common.service">服务</label><input id="block-service" placeholder="twitter.com"></div>
+          <div class="form-group"><label data-i18n="common.domain">域名</label><input id="block-domain" placeholder="sharklasers.com"></div>
+          <div class="form-group"><label data-i18n="common.note">原因</label><input id="block-reason" placeholder="Optional"></div>
+          <div class="form-group auto-width"><label>&nbsp;</label><button class="btn btn-primary" data-on-click="addBlock" data-i18n="block.add">添加</button></div>
+        </div>
+        </div>
+        <div class="config-pane fold-pad" role="tabpanel" data-pane="rule" hidden>
+        <div class="form-row">
+          <div class="form-group"><label data-i18n="common.service">服务</label><input id="rule-service" placeholder="* = 全部" data-i18n-ph="block.rule_service_ph" value="*"></div>
+          <div class="form-group"><label data-i18n="common.provider">渠道</label><select id="rule-provider"><option value="*" data-i18n="common.all">全部</option></select></div>
+          <div class="form-group"><label data-i18n="block.threshold">阈值</label><input id="rule-threshold" class="num-input" type="number" value="3" min="1"></div>
+          <div class="form-group"><label data-i18n="block.window">窗口(h)</label><input id="rule-window" class="num-input" type="number" value="24" min="1"></div>
+          <div class="form-group"><label data-i18n="block.scope">范围</label><select id="rule-scope"><option value="per_service" data-i18n="block.scope_per_service">按服务封禁</option><option value="global" data-i18n="block.scope_global">全局封禁</option></select></div>
+          <div class="form-group"><label data-i18n="block.domain_level">域名级别</label><select id="rule-domain-level"><option value="2" data-i18n="block.level_2">二级 (example.com)</option><option value="3" data-i18n="block.level_3">三级 (sub.example.com)</option></select></div>
+          <div class="form-group auto-width"><label>&nbsp;</label><button class="btn btn-primary" data-on-click="addBlockRule" data-i18n="common.create">创建</button></div>
+        </div>
+        </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><span class="panel-title"><span data-i18n="block.rules_title">自动封禁规则</span></span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="common.service">服务</th><th data-i18n="common.provider">渠道</th><th data-i18n="block.threshold">阈值</th><th data-i18n="block.window">窗口</th><th data-i18n="block.scope">范围</th><th data-i18n="block.domain_level">域名级别</th><th data-i18n="common.status">状态</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="rule-list"></tbody>
+        </table></div>
+        <div id="rule-pager"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><span class="panel-title" data-i18n="block.list_title">封禁列表</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="common.service">服务</th><th data-i18n="common.domain">域名</th><th data-i18n="common.provider">渠道</th><th data-i18n="block.time">封禁时间</th><th data-i18n="block.reason">原因</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="block-list"></tbody>
+        </table></div>
+        <div id="block-pager"></div>
+      </div>
+    </div>
+
+    <!-- ══════ Services ══════ -->
+    <div id="v-services" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="svc.title">目标服务</h1></div>
+        <div class="page-stats" aria-live="polite">
+          <span><span data-i18n="svc.total">追踪服务</span> <b id="svc-total">—</b></span>
+          <span><span data-i18n="svc.inboxes">累计邮箱</span> <b id="svc-inboxes">—</b></span>
+          <span><span data-i18n="svc.failures">累计失败</span> <b id="svc-failures">—</b></span>
+          <span><span data-i18n="svc.blocks">总封禁</span> <b id="svc-blocks">—</b></span>
+        </div>
+        <div class="header-actions">
+          <input class="search-box" placeholder="搜索服务…" data-i18n-ph="svc.search" id="svc-search" data-on-input="filterServices">
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><span class="panel-title"><span data-i18n="svc.title">服务列表</span></span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="common.service">服务</th><th class="cell-end" data-i18n="svc.col_inboxes">总邮箱</th><th class="cell-end" data-i18n="svc.col_active">活跃</th><th class="cell-end" data-i18n="svc.col_success">成功</th><th class="cell-end" data-i18n="svc.col_failures">失败</th><th class="cell-end" data-i18n="svc.col_blocks">封禁</th><th data-i18n="common.last_used">最后使用</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="svc-list"></tbody>
+        </table></div>
+        <div id="svc-pager"></div>
+      </div>
+
+      <div id="svc-detail-area"></div>
+    </div>
+
+    <!-- ══════ Providers ══════ -->
+    <div id="v-providers" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="provider.title">渠道管理</h1></div>
+      </div>
+      <div class="panel" id="dispatch-panel">
+        <div class="panel-header">
+          <span class="panel-title"><span data-i18n="dispatch.title">调度顺序</span></span>
+          <div class="panel-actions">
+            <button class="btn btn-sm" data-on-click="resetDispatchOrder" data-i18n="dispatch.reset">恢复默认</button>
+            <button class="btn btn-primary btn-sm" data-on-click="saveDispatchOrder" data-i18n="dispatch.save">保存顺序</button>
+          </div>
+        </div>
+        <div class="dispatch-sub"><span data-i18n="dispatch.subtitle">不指定 provider 的创建请求按此顺序逐个尝试，不可用的直接跳过。</span><span id="dispatch-source"></span></div>
+        <div class="dispatch-list" id="dispatch-list"></div>
+        <div class="dispatch-toolbar">
+          <input id="dispatch-preview-for" placeholder="twitter.com" data-i18n-ph="dispatch.preview_ph" data-on-keydown="runDispatchPreview" data-key="Enter">
+          <button class="btn btn-sm" data-on-click="runDispatchPreview" data-i18n="dispatch.preview_run">预演此服务</button>
+        </div>
+        <div class="dispatch-preview-result" id="dispatch-preview-result"></div>
+      </div>
+      <div class="provider-grid" id="provider-grid"></div>
+    </div>
+
+    <!-- ══════ Keys ══════ -->
+    <div id="v-keys" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="key.title">密钥管理</h1></div>
+        <div class="page-stats"><span class="is-note" data-i18n="time.quota_short">额度 UTC 00:00 重置</span></div>
+      </div>
+
+      <div class="panel collapsible config-card" id="key-config">
+        <div class="panel-header" data-on-click="toggleFoldPanel" data-args='["key-config",{"$":"event"}]'>
+          <div class="card-tabs" role="tablist">
+            <span class="card-tab-ind" aria-hidden="true"></span>
+              <button class="card-tab" role="tab" data-tab="create" data-on-click="selectConfigTab" data-args='["key-config","create"]'><span class="card-tab-label" data-i18n="key.create_title">创建密钥</span></button>
+          </div>
+          <button class="fold-toggle" data-i18n-title="common.toggle" title="展开/收起" data-on-click="toggleFoldPanel" data-args='["key-config"]'><span class="collapse-caret"></span></button>
+        </div>
+        <div class="fold-body">
+        <div class="config-pane fold-pad" role="tabpanel" data-pane="create">
+        <div class="form-row">
+          <div class="form-group"><label data-i18n="common.name">备注名称</label><input id="key-name" placeholder="给小明、自动化脚本…" data-i18n-ph="key.name_placeholder"></div>
+          <div class="form-group auto-width"><label>&nbsp;</label><button class="btn btn-primary" data-on-click="createKey" data-i18n="key.generate">生成密钥</button></div>
+        </div>
+        </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="key.list">密钥列表</span>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="common.note">备注</th><th>Key</th><th class="cell-end" data-i18n="key.call_count">调用次数</th><th class="cell-end" data-i18n="key.daily_quota">日配额</th><th data-i18n="common.last_used">最后使用</th><th data-i18n="common.status">状态</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="key-list"></tbody>
+        </table></div>
+        <div id="key-pager"></div>
+      </div>
+    </div>
+
+    <!-- ══════ Docs ══════ -->
+    <div id="v-docs" class="view" data-src="/assets/views/docs.html"></div>
+
+    <!-- ══════ Outlook ══════ -->
+    <div id="v-outlook" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="outlook.title">Outlook 账号池</h1></div>
+        <div class="page-stats" aria-live="polite">
+          <span><span data-i18n="outlook.total">总账号</span> <b id="ol-total">—</b></span>
+          <span><span data-i18n="outlook.available">可用</span> <b id="ol-available">—</b></span>
+          <span><span data-i18n="outlook.assigned">已分配</span> <b id="ol-assigned">—</b></span>
+          <span><span data-i18n="outlook.valid_token">有效令牌</span> <b id="ol-valid">—</b></span>
+          <span id="ol-stat-pending"><span data-i18n="outlook.pending_oauth">待授权</span> <b id="ol-pending-oauth">—</b></span>
+          <span id="ol-stat-notoken"><span data-i18n="outlook.no_token">需授权</span> <b id="ol-no-token">—</b></span>
+          <span id="outlook-status" class="is-bad" hidden></span>
+        </div>
+      </div>
+
+      <div class="config-stack" id="ol-panels-grid">
+        <div class="panel collapsible" id="ol-config">
+          <div class="panel-header" data-on-click="toggleFoldPanel" data-args='["ol-config",{"$":"event"}]'>
+            <div class="card-tabs" role="tablist">
+              <span class="card-tab-ind" aria-hidden="true"></span>
+              <button class="card-tab" role="tab" data-tab="import" data-on-click="selectConfigTab" data-args='["ol-config","import"]'><span class="card-tab-label" data-i18n="outlook.import">导入账号</span></button>
+              <button class="card-tab" role="tab" data-tab="oauth" data-on-click="selectConfigTab" data-args='["ol-config","oauth"]'><span class="card-tab-label" data-i18n="outlook.oauth_settings">Thunderbird 授权补全</span></button>
+              <button class="card-tab" role="tab" data-tab="rules" data-on-click="selectConfigTab" data-args='["ol-config","rules"]'><span class="card-tab-label" data-i18n="outlook.rules">分配规则</span></button>
+            </div>
+            <button class="fold-toggle" data-i18n-title="common.toggle" title="展开/收起" data-on-click="toggleFoldPanel" data-args='["ol-config"]'><span class="collapse-caret"></span></button>
+          </div>
+          <div class="fold-body">
+          <div class="config-pane fold-pad" role="tabpanel" data-pane="import">
+            <textarea id="ol-import-text" class="textarea" rows="5" placeholder="邮箱----密码&#10;邮箱----密码----ClientID----refresh_token&#10;每行一个账号" data-i18n-ph="outlook.import_placeholder"></textarea>
+            <div class="pane-actions">
+              <span id="ol-import-status" class="form-hint"></span>
+              <select id="ol-import-type"><option value="long" data-i18n="outlook.long">长效</option><option value="short" data-i18n="outlook.short">短效</option></select>
+              <button class="btn btn-primary" data-on-click="importOutlook" data-i18n="common.import">导入</button>
+            </div>
+          </div>
+          <div class="config-pane fold-pad" role="tabpanel" data-pane="oauth" hidden>
+            <p class="form-hint flush" data-i18n="outlook.oauth_thunderbird_hint"></p>
+            <p class="form-hint oauth-manual-hint" data-i18n="outlook.oauth_manual_hint"></p>
+            <div class="input-action wrap">
+              <input id="ol-oauth-final-url" class="mono" data-i18n-ph="outlook.oauth_final_url_ph" placeholder="https://localhost/?code=...&state=...">
+              <button class="btn btn-primary" data-on-click="submitOutlookOauthFinalUrl" data-i18n="outlook.submit_final_url">提交最终 URL</button>
+            </div>
+            <details class="form-hint oauth-advanced">
+              <summary data-i18n="outlook.advanced_custom_oauth">高级：自定义 OAuth（可选）</summary>
+              <div class="form-row">
+                <div class="form-group"><label data-i18n="outlook.oauth_client_id">OAuth Client ID</label><input id="ol-oauth-client-id" data-i18n-ph="outlook.oauth_client_id_ph" placeholder="Client ID" data-on-change="saveOlSettings"></div>
+                <div class="form-group"><label data-i18n="outlook.oauth_redirect_uri">Redirect URI</label><input id="ol-oauth-redirect-uri" data-i18n-ph="outlook.oauth_redirect_uri_ph" placeholder="https://your-callback" data-on-change="saveOlSettings"></div>
+                <div class="form-group"><label data-i18n="outlook.oauth_scopes">Scopes</label><input id="ol-oauth-scopes" class="mono" data-i18n-ph="outlook.oauth_scopes_ph" placeholder="offline_access https://graph.microsoft.com/Mail.Read" data-on-change="saveOlSettings"></div>
+                <div class="form-group"><label data-i18n="outlook.oauth_tenant">Tenant</label><input id="ol-oauth-tenant" data-i18n-ph="outlook.oauth_tenant_ph" placeholder="common or tenant-id" data-on-change="saveOlSettings"></div>
+              </div>
+              <div class="oauth-advanced-actions">
+                <button class="btn btn-sm" data-on-click="saveOlSettings" data-i18n="common.save">保存</button>
+                <span data-i18n="outlook.oauth_hint">仅在需要非 Thunderbird 预设时使用。</span>
+              </div>
+            </details>
+          </div>
+          <div class="config-pane fold-pad" role="tabpanel" data-pane="rules" hidden>
+            <label class="check-row"><input type="checkbox" id="ol-record-fail" data-on-change="saveOlSettings"><span data-i18n="outlook.record_fail">失败时也标记已用服务</span></label>
+            <p class="form-hint check-hint" data-i18n="outlook.record_fail_hint">默认关闭。开启后，即使接收失败也会标记该账号"已用于此服务"，防止再次分配。通常无需开启。</p>
+          </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <input class="search-box" id="ol-search" data-on-input="filterOlAccounts" placeholder="搜索邮箱/分组…" data-i18n-ph="outlook.search">
+        <select id="ol-filter-status" data-on-change="loadOutlookAccounts">
+          <option value="" data-i18n="common.all_status">全部状态</option>
+          <option value="valid" data-i18n="outlook.valid">有效令牌</option>
+          <option value="invalid" data-i18n="outlook.invalid">无效令牌</option>
+          <option value="pending_oauth" data-i18n="outlook.pending_oauth">待补全</option>
+          <option value="no_token" data-i18n="outlook.no_token">无令牌</option>
+        </select>
+        <select id="ol-filter-avail" data-on-change="loadOutlookAccounts">
+          <option value="" data-i18n="common.all">全部</option>
+          <option value="true" data-i18n="outlook.avail_yes">可用</option>
+          <option value="false" data-i18n="outlook.avail_no">已分配</option>
+        </select>
+        <select id="ol-filter-type" data-on-change="loadOutlookAccounts">
+          <option value="" data-i18n="outlook.all_type">全部类型</option>
+          <option value="long" data-i18n="outlook.long">长效</option>
+          <option value="short" data-i18n="outlook.short">短效</option>
+        </select>
+        <div class="header-actions">
+          <button class="btn" data-batch-pool="outlook" data-on-click="batchCheckOutlook" data-i18n="outlook.batch_check">批量检测</button>
+          <button class="btn" data-batch-pool="outlook" data-on-click="batchRenewOutlook" data-i18n="outlook.batch_renew">批量续期</button>
+          <button class="btn btn-danger" data-on-click="batchDeleteOutlook" data-i18n="outlook.batch_delete">批量删除</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div id="outlook-batch-progress" class="mh-x-batch" hidden role="status" aria-live="polite">
+          <div class="mh-x-batch-text">
+            <span id="outlook-batch-text"></span>
+            <a id="outlook-batch-retry" class="mh-x-batch-retry" href="#outlook-batch-progress" data-batch-pool="outlook" data-on-click="retryOutlookUnknown" data-args='[{"$":"event"}]' hidden><span aria-hidden="true">↻</span> <span data-i18n="batch.retry_unknown">补跑未知</span></a>
+          </div>
+          <progress id="outlook-batch-bar" max="1" value="0"></progress>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th><input type="checkbox" id="ol-check-all" data-on-change="toggleAllOl" data-args='[{"$":"checked"}]'></th><th data-i18n="common.email">邮箱</th><th data-i18n="common.type">类型</th><th data-i18n="outlook.col_token">令牌状态</th><th data-i18n="outlook.col_assign">分配状态</th><th data-i18n="outlook.col_group">分组</th><th class="cell-end" data-i18n="outlook.col_renewed">续期时间</th><th class="cell-end" data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="ol-account-list"></tbody>
+        </table></div>
+        <div id="ol-pager"></div>
+      </div>
+    </div>
+
+    <!-- ══════ YYDS Mail ══════ -->
+    <div id="v-yyds" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="yyds.title">YYDS Mail</h1></div>
+        <div class="page-stats" aria-live="polite">
+          <span><span data-i18n="yyds.total">总 Key</span> <b id="yd-total">—</b></span>
+          <span><span data-i18n="yyds.active">可用</span> <b id="yd-active">—</b></span>
+          <span id="yd-stat-invalid"><span data-i18n="yyds.invalid">无效</span> <b id="yd-invalid">—</b></span>
+          <span><span data-i18n="yyds.inbox_count">创建邮箱数</span> <b id="yd-inboxes">—</b></span>
+          <span id="yyds-status" class="is-bad" hidden></span>
+          <span class="is-note" data-i18n="time.quota_short">额度 UTC 00:00 重置</span>
+        </div>
+      </div>
+
+      <div class="panel collapsible config-card" id="yd-config">
+        <div class="panel-header" data-on-click="toggleFoldPanel" data-args='["yd-config",{"$":"event"}]'>
+          <div class="card-tabs" role="tablist">
+            <span class="card-tab-ind" aria-hidden="true"></span>
+              <button class="card-tab" role="tab" data-tab="import" data-on-click="selectConfigTab" data-args='["yd-config","import"]'><span class="card-tab-label" data-i18n="yyds.import">导入 API Key</span></button>
+          </div>
+          <button class="fold-toggle" data-i18n-title="common.toggle" title="展开/收起" data-on-click="toggleFoldPanel" data-args='["yd-config"]'><span class="collapse-caret"></span></button>
+        </div>
+        <div class="fold-body">
+        <div class="config-pane fold-pad" role="tabpanel" data-pane="import">
+          <textarea id="yd-import-text" class="textarea" rows="4" placeholder="每行一个 API Key" data-i18n-ph="yyds.import_placeholder"></textarea>
+          <div class="pane-actions">
+            <span id="yd-import-status" class="form-hint"></span>
+            <button class="btn btn-primary" data-on-click="importYyds" data-i18n="common.import">导入</button>
+          </div>
+        </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="yyds.accounts">API Key 列表</span>
+          <div class="panel-actions">
+            <button class="btn btn-sm" data-batch-pool="yyds" data-on-click="batchCheckYyds"data-i18n="yyds.batch_check">批量验证</button>
+            <button class="btn btn-sm btn-danger" data-on-click="batchDeleteYyds"data-i18n="outlook.batch_delete">批量删除</button>
+          </div>
+        </div>
+        <div id="yyds-batch-progress" class="mh-x-batch" hidden role="status" aria-live="polite">
+          <div id="yyds-batch-text" class="mh-x-batch-text fs-base"></div>
+          <progress id="yyds-batch-bar" max="1" value="0"></progress>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th><input type="checkbox" id="yd-check-all" data-on-change="toggleAllYd" data-args='[{"$":"checked"}]'></th><th>API Key</th><th data-i18n="common.note">备注</th><th>Wildcard</th><th class="cell-end" data-i18n="yyds.inbox_count">创建数</th><th class="cell-end" data-i18n="yyds.daily_calls">今日调用</th><th data-i18n="common.last_used">最后使用</th><th data-i18n="common.status">状态</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="yd-account-list"></tbody>
+        </table></div>
+        <div id="yd-pager"></div>
+      </div>
+    </div>
+
+    <div id="v-imap" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="imap.title">IMAP 域名邮箱</h1></div>
+        <div class="page-stats" aria-live="polite">
+          <span><span data-i18n="imap.total">总账号</span> <b id="imap-total">—</b></span>
+          <span><span data-i18n="common.active">活跃</span> <b id="imap-active">—</b></span>
+          <span id="imap-status" class="is-bad" hidden></span>
+        </div>
+      </div>
+
+      <div class="panel collapsible config-card" id="imap-config">
+        <div class="panel-header" data-on-click="toggleFoldPanel" data-args='["imap-config",{"$":"event"}]'>
+          <div class="card-tabs" role="tablist">
+            <span class="card-tab-ind" aria-hidden="true"></span>
+              <button class="card-tab" role="tab" data-tab="add" data-on-click="selectConfigTab" data-args='["imap-config","add"]'><span class="card-tab-label" data-i18n="imap.add_account">添加 IMAP 账号</span></button>
+          </div>
+          <button class="fold-toggle" data-i18n-title="common.toggle" title="展开/收起" data-on-click="toggleFoldPanel" data-args='["imap-config"]'><span class="collapse-caret"></span></button>
+        </div>
+        <div class="fold-body">
+        <div class="config-pane fold-pad" role="tabpanel" data-pane="add">
+        <div class="form-row">
+          <div class="form-group"><label data-i18n="common.host">主机</label><input id="imap-host" data-i18n-ph="imap.host_ph" placeholder="IMAP 服务器 (如 imap.gmail.com)"></div>
+          <div class="form-group narrow"><label data-i18n="common.port">端口</label><input id="imap-port" type="number" value="993" data-i18n-ph="common.port" placeholder="端口"></div>
+          <div class="form-group"><label data-i18n="common.user">用户名</label><input id="imap-user" data-i18n-ph="imap.user_ph" placeholder="邮箱用户名"></div>
+          <div class="form-group"><label data-i18n="imap.password">密码</label><input id="imap-password" type="password" data-i18n-ph="imap.password_ph" placeholder="邮箱密码"></div>
+          <div class="form-group"><label data-i18n="common.domain">域名</label><input id="imap-domain" data-i18n-ph="imap.domain_ph" placeholder="域名 (如 example.com)"></div>
+        </div>
+        <div class="pane-actions">
+          <label class="check-row"><input type="checkbox" id="imap-tls" checked><span data-i18n="imap.tls">TLS</span></label>
+          <span id="imap-add-status" class="form-hint"></span>
+          <button class="btn btn-primary" data-on-click="addImapAccount" data-i18n="imap.add_btn">添加账号</button>
+        </div>
+        </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="imap.accounts">账号列表</span>
+          <div class="panel-actions">
+            <button class="btn btn-sm btn-danger" data-on-click="deleteImapSelected" data-i18n="imap.batch_delete">批量删除</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th><input type="checkbox" id="imap-check-all" data-on-change="toggleAllImap" data-args='[{"$":"checked"}]'></th><th data-i18n="common.host">主机</th><th data-i18n="common.port">端口</th><th data-i18n="common.user">用户名</th><th data-i18n="common.domain">域名</th><th data-i18n="common.status">状态</th><th data-i18n="imap.tls">TLS</th><th data-i18n="imap.last_checked">最后检测</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="imap-account-list"></tbody>
+        </table></div>
+      </div>
+    </div>
+
+    <div id="v-icloud" class="view">
+      <div class="page-header">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="icloud.title">iCloud 别名</h1></div>
+        <div class="page-stats" aria-live="polite">
+          <span><span data-i18n="icloud.apple_id">Apple ID</span> <b id="icloud-total">—</b></span>
+          <span><span data-i18n="icloud.free">可用地址</span> <b id="icloud-free">—</b></span>
+          <span><span data-i18n="icloud.assigned">已占用</span> <b id="icloud-assigned">—</b></span>
+          <span id="icloud-status" hidden></span>
+        </div>
+      </div>
+
+      <div class="panel collapsible config-card" id="icloud-config">
+        <div class="panel-header" data-on-click="toggleFoldPanel" data-args='["icloud-config",{"$":"event"}]'>
+          <div class="card-tabs" role="tablist">
+            <span class="card-tab-ind" aria-hidden="true"></span>
+              <button class="card-tab" role="tab" data-tab="add" data-on-click="selectConfigTab" data-args='["icloud-config","add"]'><span class="card-tab-label" data-i18n="icloud.add_account">添加 Apple ID</span></button>
+          </div>
+          <button class="fold-toggle" data-i18n-title="common.toggle" title="展开/收起" data-on-click="toggleFoldPanel" data-args='["icloud-config"]'><span class="collapse-caret"></span></button>
+        </div>
+        <div class="fold-body">
+        <div class="config-pane fold-pad" role="tabpanel" data-pane="add">
+        <div class="pane-help" data-i18n-html="icloud.help"></div>
+        <div class="form-row">
+          <div class="form-group"><label data-i18n="icloud.apple_id">Apple ID</label><input id="icloud-apple-id" placeholder="you@icloud.com"></div>
+          <div class="form-group auto-width"><label data-i18n="icloud.region">区域</label><select id="icloud-region"><option value="global">Global</option><option value="china" data-i18n="icloud.region_china">中国区</option></select></div>
+          <div class="form-group"><label data-i18n="icloud.imap_user">收信邮箱</label><input id="icloud-imap-user" data-on-input="suggestIcloudImapHost" data-i18n-ph="icloud.imap_user_ph" placeholder="Apple 的隐藏邮件地址实际转发到的那个信箱"></div>
+          <div class="form-group"><label data-i18n="icloud.imap_password">邮箱的应用专用密码</label><input id="icloud-imap-password" type="password" placeholder="xxxx-xxxx-xxxx-xxxx"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group auto-width"><label data-i18n="icloud.imap_preset">收信服务商</label>
+            <select id="icloud-imap-preset" data-on-change="applyIcloudHostPreset">
+              <option value="imap.mail.me.com|993">iCloud</option>
+              <option value="imap.gmail.com|993">Gmail</option>
+              <option value="outlook.office365.com|993">Outlook</option>
+              <option value="" data-i18n="icloud.imap_other">其他…</option>
+            </select>
+          </div>
+          <div class="form-group" id="icloud-host-custom" hidden><label data-i18n="icloud.imap_host">IMAP 主机</label><input id="icloud-imap-host" value="imap.mail.me.com" data-i18n-ph="icloud.imap_host_ph" placeholder="如 imap.example.com"></div>
+          <div class="form-group auto-width" id="icloud-port-custom" hidden><label data-i18n="common.port">端口</label><input id="icloud-imap-port" class="port-input" type="number" value="993"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label data-i18n="icloud.cookies">Cookie（整坨粘贴即可）</label><textarea id="icloud-cookies" class="textarea fs-sm" rows="4" spellcheck="false" data-i18n-ph="icloud.cookies_ph" placeholder="在 icloud.com 的网络面板里右键任意请求 → 复制为 cURL，整段粘到这里。PowerShell 格式、Cookie-Editor 的 JSON、或者纯 Cookie 请求头，都能识别。"></textarea></div>
+        </div>
+        <div class="pane-actions">
+          <span id="icloud-add-status" class="form-hint"></span>
+          <button id="icloud-add-btn" class="btn btn-primary" data-on-click="addIcloudAccount" data-i18n="icloud.add_btn">添加</button>
+        </div>
+        </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="icloud.accounts">Apple ID 列表</span>
+          <div class="panel-actions">
+            <input class="search-box" id="icloud-account-search" data-on-input="renderIcloudAccounts" data-i18n-ph="icloud.search_accounts" placeholder="搜索 Apple ID…">
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="icloud.apple_id">Apple ID</th><th data-i18n="common.status">状态</th><th data-i18n="icloud.pool_col">地址池</th><th data-i18n="imap.last_checked">最后检测</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="icloud-account-list"></tbody>
+        </table></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="icloud.pool">地址池</span>
+          <div class="panel-actions">
+            <label class="check-label" data-i18n-title="icloud.autofill_hint" title="">
+              <input type="checkbox" id="icloud-autofill" data-on-change="saveIcloudPoolSettings">
+              <span data-i18n="icloud.autofill">自动补货</span>
+            </label>
+            <input type="number" id="icloud-pool-target" class="num-input" min="1" max="200" data-on-change="saveIcloudPoolSettings" data-i18n-title="icloud.target_hint" title="">
+            <span id="icloud-pool-status" class="fs-base text-3"></span>
+            <select id="icloud-address-state" data-on-change="renderIcloudAddresses">
+              <option value="" data-i18n="icloud.filter_all">全部状态</option>
+              <option value="free" data-i18n="icloud.filter_free">可用</option>
+              <option value="assigned" data-i18n="icloud.filter_assigned">已占用</option>
+              <option value="retired" data-i18n="icloud.filter_retired">已停用</option>
+            </select>
+            <input class="search-box" id="icloud-address-search" data-on-input="renderIcloudAddresses" data-i18n-ph="icloud.search_addresses" placeholder="搜索地址…">
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="icloud.address">地址</th><th data-i18n="common.status">状态</th><th data-i18n="icloud.use_count">使用</th><th data-i18n="icloud.assigned_to">占用者</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="icloud-address-list"></tbody>
+        </table></div>
+      </div>
+    </div>
+
+    <div id="v-settings" class="view">
+      <div class="page-header">
+        <div class="page-title-area">
+          <h1 class="page-title" data-i18n="settings.title">系统设置</h1>
+        </div>
+      </div>
+
+      <div class="grid-2col">
+        <div>
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title"><span data-i18n="settings.backup_title">数据库备份</span></span>
+              <div class="panel-actions"><button class="btn btn-primary btn-sm" data-on-click="triggerBackup" data-i18n="settings.manual_backup">手动备份</button></div>
+            </div>
+            <div class="settings-fields">
+              <div class="form-group">
+                <label for="set-backup-enabled" data-i18n="settings.auto_backup">自动备份</label>
+                <div class="switch-field"><label class="toggle"><input type="checkbox" id="set-backup-enabled" data-on-change="saveSettings"><span class="toggle-track"></span><span class="toggle-thumb"></span></label></div>
+              </div>
+            </div>
+            <div class="settings-fields">
+              <div class="form-group"><label data-i18n="settings.interval">间隔 (小时)</label><input id="set-backup-interval" type="number" min="1" data-on-change="saveSettings" data-on-input="saveSettings"></div>
+              <div class="form-group"><label data-i18n="settings.max_count">保留数量</label><input id="set-backup-max" type="number" min="1" data-on-change="saveSettings" data-on-input="saveSettings"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title"><span data-i18n="settings.retention_title">数据保留</span></span></div>
+            <div class="settings-fields">
+              <div class="form-group"><label data-i18n="settings.activity_days">活动日志保留天数</label><input id="set-retention-activity" type="number" min="1" data-on-change="saveSettings" data-on-input="saveSettings"></div>
+              <div class="form-group"><label data-i18n="settings.fail_days">失败日志保留天数</label><input id="set-retention-fail" type="number" min="1" data-on-change="saveSettings" data-on-input="saveSettings"></div>
+              <div class="form-group"><label data-i18n="settings.inbox_days">已关闭邮箱保留天数</label><input id="set-retention-inbox" type="number" min="1" data-on-change="saveSettings" data-on-input="saveSettings"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title" data-i18n="settings.backup_list">备份列表</span>
+            </div>
+            <div class="table-wrap fit"><table>
+              <thead><tr><th data-i18n="settings.filename">文件名</th><th data-i18n="settings.size">大小</th><th data-i18n="common.time">时间</th><th data-i18n="common.actions">操作</th></tr></thead>
+              <tbody id="backup-list"></tbody>
+            </table></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title"><span data-i18n="settings.proxy_title">出站代理</span></span></div>
+            <div class="settings-fields">
+              <div class="form-group span-all">
+                <label for="set-proxy-url" data-i18n="settings.proxy_title">Proxy URL</label>
+                <div class="input-action"><input id="set-proxy-url" type="text" placeholder="http://platform.account:token@host:port" data-on-change="saveSettings" data-on-input="updateProxySource" class="ff-mono fs-sm"><button class="btn" data-on-click="resetProxyUrl" data-i18n="settings.proxy_reset">重置</button></div>
+                <span class="field-hint" data-i18n="settings.proxy_hint">留空则直连。支持 HTTP/SOCKS5 代理。设置后所有上游请求经代理出站。</span>
+                <span id="proxy-source" class="field-hint"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title"><span data-i18n="settings.batch_title">批量操作</span></span></div>
+            <div class="settings-fields">
+              <div class="form-group span-all">
+                <label for="set-batch-concurrency" data-i18n="settings.batch_concurrency">批量并发数</label>
+                <input id="set-batch-concurrency" type="number" min="1" max="50" data-on-change="saveSettings" data-on-input="saveSettings">
+                <span class="field-hint" data-i18n="settings.batch_hint">Outlook/YYDS 批量检测、续期时的最大并发请求数。默认 5。</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title"><span data-i18n="settings.assistant_title">浏览器助手</span></span>
+              <div class="panel-actions"><a class="btn btn-primary btn-sm" href="/userscript/mail-hub.user.js" target="_blank" rel="noopener" data-i18n="settings.assistant_install">安装</a></div>
+            </div>
+            <div class="settings-fields">
+              <div class="form-group span-all"><span class="field-hint" data-i18n="settings.assistant_hint">在装了 Tampermonkey 的浏览器里点「安装」。注册网站时唤出面板取邮箱、自动填入地址和验证码。脚本从这台 Mail Hub 更新，地址已预先填好，只需再填一个 API Key。</span></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title"><span data-i18n="settings.system_info">系统信息</span></span></div>
+            <table>
+              <tbody id="system-info">
+                <tr><td class="empty-cell"><div class="empty"><p data-i18n="common.loading">Loading...</p></div></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span class="panel-title"><span data-i18n="settings.shortcuts">快捷键</span></span></div>
+            <div class="settings-shortcuts" id="shortcuts-list">
+              <div class="fs-sm text-3" data-i18n="common.loading">Loading...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="v-templates" class="view">
+      <div class="page-header list-only">
+        <div class="page-title-area"><h1 class="page-title" data-i18n="tpl.title">自定义渠道</h1></div>
+        <div class="page-stats"><span><span data-i18n="tpl.count">渠道</span> <b id="templates-count">—</b></span></div>
+        <div class="header-actions">
+          <button class="btn btn-primary" data-no-loading data-on-click="showTplEditor" data-i18n="tpl.new">新建渠道</button>
+        </div>
+      </div>
+      <div class="panel list-only">
+        <div class="table-wrap"><table>
+          <thead><tr><th data-i18n="common.name">名称</th><th data-i18n="tpl.slug">标识</th><th>API Base</th><th data-i18n="provider.trust">信任度</th><th data-i18n="common.status">状态</th><th data-i18n="common.actions">操作</th></tr></thead>
+          <tbody id="tpl-list"></tbody>
+        </table></div>
+        <div id="tpl-pager"></div>
+      </div>
+      <!-- 7: the editor opens like a detail: crumb back, title, and its actions at the right. -->
+      <button class="crumb detail-only" data-on-click="hideTplEditor"><span class="crumb-arrow">&#8592;</span><span data-i18n="tpl.back">返回列表</span></button>
+      <div class="detail-only">
+        <div class="page-header">
+          <div class="page-title-area"><h1 class="page-title" id="tpl-editor-title"></h1></div>
+          <div class="header-actions tpl-editor-actions">
+            <label class="tpl-preset"><span data-i18n="tpl.preset">预设模板</span>
+              <select id="tpl-preset" data-on-change="applyTplPreset" data-args='[{"$":"value"}]'>
+                <option value="" data-i18n="tpl.blank">空白</option>
+                <option value="bearer" data-i18n="tpl.preset_bearer">两步创建 + Bearer</option>
+                <option value="apikey" data-i18n="tpl.preset_apikey">API Key Header</option>
+                <option value="noauth" data-i18n="tpl.preset_noauth">No Auth + List Detail</option>
+                <option value="graphql" data-i18n="tpl.preset_graphql">GraphQL POST</option>
+              </select>
+            </label>
+            <span id="tpl-save-status" class="fs-base text-3"></span>
+            <button class="btn" data-on-click="testTplProvider" data-i18n="tpl.test">测试连接</button>
+            <button class="btn btn-primary" data-on-click="saveTplProvider" data-i18n="common.save">保存</button>
+          </div>
+        </div>
+        <div class="tpl-editor-cols">
+          <div class="tpl-editor-col">
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title"><span data-i18n="tpl.basic_info">基础信息</span></span></div>
+              <div class="form-row">
+                <div class="form-group"><label data-i18n="tpl.slug">标识 (slug)</label><input id="tpl-name" placeholder="my-mail-api"></div>
+                <div class="form-group"><label data-i18n="tpl.display_name">显示名</label><input id="tpl-display" placeholder="My Mail API"></div>
+                <div class="form-group wide"><label>API Base URL</label><input id="tpl-apibase" placeholder="https://api.example.com"></div>
+              </div>
+              <div class="form-row">
+                <div class="form-group"><label data-i18n="tpl.tier">等级</label><select id="tpl-tier"><option value="free">free</option><option value="paid">paid</option></select></div>
+                <div class="form-group"><label data-i18n="tpl.trust">信任度 (1-5)</label><input id="tpl-trust" type="number" value="1" min="1" max="5"></div>
+                <div class="form-group"><label data-i18n="tpl.retention">保留时间</label><input id="tpl-retention" placeholder="24 小时" data-i18n-ph="tpl.retention" value="1 小时"></div>
+              </div>
+              <div class="form-row">
+                <div class="form-group"><label data-i18n="tpl.rate_create">创建限速/分</label><input id="tpl-rate-create" type="number" value="2"></div>
+                <div class="form-group"><label data-i18n="tpl.rate_poll">轮询限速/分</label><input id="tpl-rate-poll" type="number" value="10"></div>
+              </div>
+              <div class="tpl-feats">
+                <label title="允许用户指定邮箱前缀" data-i18n-title="tpl.feat_username_hint" class="check-label"><input type="checkbox" id="tpl-feat-username"> <span data-i18n="tpl.feat_username">自定义前缀</span></label>
+                <label title="支持轮询获取新邮件（REST API 渠道通常都支持）" data-i18n-title="tpl.feat_poll_hint" class="check-label"><input type="checkbox" id="tpl-feat-poll" checked> <span data-i18n="tpl.feat_poll">可轮询</span></label>
+                <label title="API 是否返回附件内容" data-i18n-title="tpl.feat_attach_hint" class="check-label"><input type="checkbox" id="tpl-feat-attach"> <span data-i18n="tpl.feat_attach">有附件</span></label>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-header"><span class="panel-title"><span data-i18n="tpl.auth">认证</span></span></div>
+              <div class="form-row">
+                <div class="form-group"><label data-i18n="common.type">类型</label><select id="tpl-auth-type"><option value="none" data-i18n="tpl.auth_none">无</option><option value="bearer">Bearer Token</option><option value="header" data-i18n="tpl.auth_header">Custom Header</option><option value="query" data-i18n="tpl.auth_query">Query Param</option></select></div>
+                <div class="form-group"><label data-i18n="tpl.auth_key_name">Header / Param Name</label><input id="tpl-auth-header" placeholder="X-Api-Key"></div>
+                <div class="form-group"><label data-i18n="tpl.auth_key_value">Value (API Key)</label><input id="tpl-auth-value" placeholder="your-api-key"></div>
+              </div>
+            </div>
+          </div>
+          <div class="tpl-editor-col">
+            <div class="panel tpl-json-panel">
+              <div class="panel-header">
+                <span class="panel-title"><span data-i18n="tpl.json_title">JSON 配置</span></span>
+                <div class="panel-actions">
+                  <button class="btn btn-sm" data-on-click="syncFormToJson" data-i18n="tpl.form_to_json">表单 → JSON</button>
+                  <button class="btn btn-sm" data-on-click="syncJsonToForm" data-i18n="tpl.json_to_form">JSON → 表单</button>
+                </div>
+              </div>
+              <div class="tpl-json-body">
+                <textarea id="tpl-json" class="textarea fs-sm bg-2" spellcheck="false"></textarea>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══════ Gmail Alias Tool ══════ -->
+    <div id="v-gmail-tool" class="view">
+      <div class="page-header">
+        <div class="page-title-area">
+          <h1 class="page-title" data-i18n="gmail.title">Gmail 别名生成器</h1>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title"><span data-i18n="gmail.input">输入</span></span>
+        </div>
+        <div class="panel-body">
+          <div class="form-row">
+            <div class="form-group wide"><label data-i18n="gmail.username_label">Gmail 用户名（@gmail.com 之前的部分）</label><input id="gmail-username" placeholder="yourname" data-on-input="renderGmailAliases"></div>
+            <div class="form-group"><label data-i18n="gmail.count">生成数量</label><select id="gmail-count" data-on-change="renderGmailAliases"><option value="10">10</option><option value="20" selected>20</option><option value="50">50</option><option value="100">100</option></select></div>
+            <div class="form-group auto-width"><label>&nbsp;</label><button class="btn btn-primary" data-on-click="renderGmailAliases"data-i18n="gmail.generate">重新生成</button></div>
+          </div>
+          <div class="gmail-hint"><span data-i18n="gmail.hint">基于 Gmail 点不敏感 + 后缀 + googlemail.com 等价域特性，生成的别名都会进入同一个原始信箱。</span></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title"><span data-i18n="gmail.rules">生成规则</span></span>
+          <div class="panel-actions fs-sm text-3" data-i18n="gmail.click_toggle">点击卡片切换</div>
+        </div>
+        <div id="gmail-rules" class="gmail-rules"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title"><span data-i18n="gmail.results_title">生成结果</span></span>
+          <div class="panel-actions">
+            <button class="btn btn-sm" data-on-click="copyGmailAliases"data-i18n="gmail.copy_all">复制全部</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <textarea id="gmail-results" class="textarea bg-2" readonly placeholder="输入用户名后自动生成…" data-i18n-ph="gmail.results"></textarea>
+        </div>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<div class="overlay" id="overlay" aria-hidden="true">
+  <div class="dialog" id="dialog" role="dialog" aria-modal="true" tabindex="-1"></div>
+</div>
+
+<!-- One module entry: boot.js imports everything else. The server injects an import map that
+     pins each /assets/js file to its content hash, so every module loads once, from one URL. -->
+<script type="module" src="/assets/js/boot.js"></script>
+</body>
+</html>

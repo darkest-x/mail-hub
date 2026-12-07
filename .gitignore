@@ -1,0 +1,39 @@
+node_modules/
+dist/
+# Built by npm run build and served by the app; never edited by hand
+userscript/mail-hub.user.js
+data/
+backups/
+*.db
+*.log
+
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local-only docs
+CLAUDE.md
+AGENTS.md
+TODO.md
+pains.md
+DESIGN.md
+PRODUCT.md
+DEPLOY.md
+docs/providers/
+docs/superpowers/
+
+# Optional vendor-specific extensions (loaded at runtime if present)
+src/routes/extensions.ts
+src/public/extensions.js
+vendor-extensions/
+
+# Playwright MCP
+.playwright-mcp/
+mailhub_test.html
+logo-preview.html
