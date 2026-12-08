@@ -43,7 +43,7 @@
    */
   var CACHE_TTL = 60 * 1000;
   var POLL_WINDOW = 60 * 1000;
-  var POLL_MAX_REQ = 14;        // 14 × 2 = 28，留 2 个余量给面板原生请求
+  var POLL_MAX_REQ = 12;        // 12 × 2 = 24，留 6 点余量给面板原生页面和别的客户端
   var cache = {};               // key -> { at, rows, nextToken, truncated }
   var reqLog = [];              // 最近一分钟的请求时间戳
   var chain = Promise.resolve();
@@ -321,10 +321,12 @@
     }
 
     return enqueue(function () {
+      // 排队期间用户又点了别的邮箱：这次请求已经过期，直接丢弃，不浪费配额
+      if (seq !== state.seq) return null;
       return api(mailboxPath(acct, append ? state.nextToken : null), { timeout: 60000 });
     })
       .then(function (d) {
-        if (seq !== state.seq) return;
+        if (seq !== state.seq || !d) return;
         var list = d.messages || (d.message ? [d.message] : []);
         var rows = list.map(function (m) { return normMessage(acct.id, m); });
 
