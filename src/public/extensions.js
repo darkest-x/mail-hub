@@ -35,6 +35,44 @@
 
   /* ---------------- 基础工具 ---------------- */
 
+  /*
+   * Outlook 读信有「全渠道共享」的轮询配额：服务端 rate-limiter 的 pollPerMinute=30，
+   * 且一次 mailbox 列表请求实际消耗 2 个（Inbox + Junk 各读一次上游）。
+   * 即全站每分钟最多约 15 次刷新，超了就是 429 "Outlook poll rate limit exceeded"。
+   * 这里两个对策：60 秒结果缓存（来回切邮箱不打网络）+ 客户端配额排队（不去撞 429）。
+   */
+  var CACHE_TTL = 60 * 1000;
+  var POLL_WINDOW = 60 * 1000;
+  var POLL_MAX_REQ = 14;        // 14 × 2 = 28，留 2 个余量给面板原生请求
+  var cache = {};               // key -> { at, rows, nextToken, truncated }
+  var reqLog = [];              // 最近一分钟的请求时间戳
+  var chain = Promise.resolve();
+
+  function cacheKey(acct) {
+    return state.svc + '|' + acct.id + '|' + state.view;
+  }
+
+  function quotaWait() {
+    if (state.svc !== 'outlook') return 0;
+    var now = Date.now();
+    reqLog = reqLog.filter(function (t) { return now - t < POLL_WINDOW; });
+    if (reqLog.length < POLL_MAX_REQ) return 0;
+    return POLL_WINDOW - (now - reqLog[0]) + 300;
+  }
+
+  // 串行 + 配额排队：任何时刻都不会把渠道配额打满
+  function enqueue(fn) {
+    var run = chain.then(function () {
+      var wait = quotaWait();
+      return new Promise(function (done) { setTimeout(done, wait); }).then(function () {
+        if (state.svc === 'outlook') reqLog.push(Date.now());
+        return fn();
+      });
+    });
+    chain = run.then(function () {}, function () {});
+    return run;
+  }
+
   function getToken() {
     return localStorage.getItem('token') || sessionStorage.getItem('token') || '';
   }
@@ -55,7 +93,12 @@
       if (res.status === 401) throw new Error('401 密钥失效，请重新登录面板');
       if (res.status === 403) throw new Error('403 需要管理员密钥');
       return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        if (!res.ok) {
+          var err = new Error(data.error || ('HTTP ' + res.status));
+          err.status = res.status;
+          err.retryAfter = data.retryAfter || null;
+          throw err;
+        }
         return data;
       });
     });
@@ -246,6 +289,22 @@
     }
 
     var append = !!opts.append;
+    var force = !!opts.force;
+    var key = cacheKey(acct);
+
+    if (!append && !force) {
+      var hit = cache[key];
+      if (hit && Date.now() - hit.at < CACHE_TTL) {
+        state.rows = hit.rows;
+        state.nextToken = hit.nextToken;
+        state.truncated = hit.truncated;
+        state.loading = false;
+        renderRows();
+        setStatus(state.rows.length + ' 封 · ' + Math.round((Date.now() - hit.at) / 1000) + ' 秒前取的（点刷新重取）');
+        return Promise.resolve();
+      }
+    }
+
     if (!append) {
       state.rows = [];
       state.nextToken = null;
@@ -254,9 +313,16 @@
     }
 
     state.loading = true;
-    setStatus(append ? '正在加载下一页…' : '正在读取 ' + acct.label + ' …');
+    var queued = quotaWait();
+    if (queued > 0) {
+      setStatus('渠道配额快满（每分钟 30 次），排队 ' + Math.ceil(queued / 1000) + ' 秒…');
+    } else {
+      setStatus(append ? '正在加载下一页…' : '正在读取 ' + acct.label + ' …');
+    }
 
-    return api(mailboxPath(acct, append ? state.nextToken : null), { timeout: 60000 })
+    return enqueue(function () {
+      return api(mailboxPath(acct, append ? state.nextToken : null), { timeout: 60000 });
+    })
       .then(function (d) {
         if (seq !== state.seq) return;
         var list = d.messages || (d.message ? [d.message] : []);
@@ -274,6 +340,9 @@
           if (state.view === 'latest') state.rows = state.rows.slice(0, LATEST);
         }
 
+        if (!append) {
+          cache[key] = { at: Date.now(), rows: state.rows, nextToken: state.nextToken, truncated: state.truncated };
+        }
         renderRows();
         var msg = state.rows.length + ' 封 · ' + stamp() + ' 更新';
         if (state.view === 'all' && state.truncated) msg += ' · 还有更多';
@@ -281,6 +350,16 @@
       })
       .catch(function (err) {
         if (seq !== state.seq) return;
+        if (err && err.status === 429) {
+          var until = err.retryAfter ? Date.parse(err.retryAfter) : 0;
+          var secs = until > Date.now() ? Math.ceil((until - Date.now()) / 1000) + 1 : 20;
+          setStatus('渠道配额已满（Outlook 全渠道 30 次/分钟，读一次信算 2 次）。' + secs + ' 秒后自动重试…', true);
+          renderRows(true, '配额已满，' + secs + ' 秒后自动重试');
+          setTimeout(function () {
+            if (state.seq === seq) loadMessages({ force: true });
+          }, secs * 1000);
+          return;
+        }
         setStatus('读取失败：' + (err && err.message ? err.message : err), true);
         renderRows(true, err && err.message);
       })
@@ -367,7 +446,7 @@
 
     root.querySelector('.mhu-fab').addEventListener('click', open);
     root.querySelector('.mhu-x').addEventListener('click', close);
-    root.querySelector('.mhu-refresh').addEventListener('click', function () { loadMessages(); });
+    root.querySelector('.mhu-refresh').addEventListener('click', function () { loadMessages({ force: true }); });
 
     moreBtn.addEventListener('click', function () {
       if (!state.nextToken) return;
