@@ -44,6 +44,8 @@
   var CACHE_TTL = 60 * 1000;
   var POLL_WINDOW = 60 * 1000;
   var POLL_MAX_REQ = 12;        // 12 × 2 = 24，留 6 点余量给面板原生页面和别的客户端
+  // 自检钩子：控制台执行 __MHU_QUOTA__ 可确认当前加载的是哪一版限速参数
+  window.__MHU_QUOTA__ = { max: POLL_MAX_REQ, windowMs: POLL_WINDOW, ttlMs: CACHE_TTL };
   var cache = {};               // key -> { at, rows, nextToken, truncated }
   var reqLog = [];              // 最近一分钟的请求时间戳
   var chain = Promise.resolve();
